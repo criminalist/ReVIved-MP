@@ -29,6 +29,22 @@ fn version() -> [u16; 3] {
     [v[0], v[1], v[2]]
 }
 
+/// Where `server.cfg` is looked for, in the order applied (a later file wins): next to the
+/// executable first, then the working directory. The launcher starts the exe from `server\`,
+/// while a double-clicked `Host-Server.cmd` has the package root as its working directory, so
+/// both launch styles find the same file.
+fn server_cfg_paths() -> Vec<std::path::PathBuf> {
+    let mut v = Vec::new();
+    if let Some(dir) = std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(std::path::Path::to_path_buf))
+    {
+        v.push(dir.join("server.cfg"));
+    }
+    v.push(std::path::PathBuf::from("server.cfg"));
+    v
+}
+
 fn load_config(args: &[String]) -> Result<Config, String> {
     let mut path = None;
     let mut over: Vec<(&str, &str)> = Vec::new();
@@ -69,9 +85,10 @@ fn load_config(args: &[String]) -> Result<Config, String> {
     // server.cfg: the owner's file, applied last so its keys win (address and port, database,
     // world clock...). It is read whether or not revived-server.toml exists, and command-line
     // flags still override both.
-    match std::fs::read_to_string("server.cfg") {
-        Ok(text) => cfg.apply(&text).map_err(|e| format!("server.cfg: {e}"))?,
-        Err(_) => {}
+    for path in server_cfg_paths() {
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            cfg.apply(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+        }
     }
     for (flag, v) in over {
         match flag {

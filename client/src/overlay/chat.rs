@@ -27,8 +27,8 @@ use windows_sys::Win32::Graphics::Gdi::{
     ClientToScreen, CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteDC, DeleteObject,
     GetTextExtentPoint32W, SelectObject, SetBkMode, SetTextColor, TextOutW, AC_SRC_ALPHA,
     AC_SRC_OVER, ANTIALIASED_QUALITY, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION,
-    DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS, FF_DONTCARE, FW_NORMAL, HDC, HFONT, HGDIOBJ,
-    TRANSPARENT,
+    DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS, FF_DONTCARE, FW_BOLD, FW_NORMAL, HDC, HFONT,
+    HGDIOBJ, TRANSPARENT,
 };
 use windows_sys::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_MEMORY, SND_NODEFAULT};
 use windows_sys::Win32::System::DataExchange::{
@@ -47,9 +47,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateWindowExW, DefWindowProcW, DispatchMessageW, EnumWindows, GetClientRect,
     GetForegroundWindow, GetWindowThreadProcessId, IsWindowVisible, PeekMessageW, RegisterClassExW,
     SetWindowPos, SetWindowsHookExW, ShowWindow, TranslateMessage, UpdateLayeredWindow, HHOOK,
-    HWND_TOPMOST, MSG, PM_REMOVE, SWP_NOACTIVATE, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA,
-    WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSEXW, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    HWND_TOPMOST, MSG, MSLLHOOKSTRUCT, PM_REMOVE, SWP_NOACTIVATE, SW_HIDE, SW_SHOWNOACTIVATE,
+    ULW_ALPHA, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 const fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
@@ -162,6 +163,140 @@ impl LoginForm {
             LoginField::Password => revived_proto::MAX_AUTH_PASSWORD,
         }
     }
+
+    /// Sends the form (Enter, or a click on the main button): what to hand the session when it
+    /// can go, `None` when it is already waiting or the fields are empty (the message says why).
+    fn submit(&mut self) -> Option<(String, String, bool)> {
+        if self.busy || self.play {
+            return None;
+        }
+        let username = self.username.trim().to_string();
+        if username.is_empty() || self.password.is_empty() {
+            self.message = "type a name and a password".into();
+            return None;
+        }
+        self.busy = true;
+        self.sent_at = Some(Instant::now());
+        self.message = if self.register {
+            "registering...".into()
+        } else {
+            "logging in...".into()
+        };
+        Some((username, self.password.clone(), self.register))
+    }
+}
+
+/// Where the account window's parts are, in overlay pixels. Pure geometry, so the drawing and
+/// the mouse hit test always agree (and it is tested).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct LoginLayout {
+    scale: f32,
+    panel: (i32, i32, i32, i32),
+    title: (i32, i32),
+    message: (i32, i32),
+    user_label: (i32, i32),
+    user_box: (i32, i32, i32, i32),
+    pass_label: (i32, i32),
+    pass_box: (i32, i32, i32, i32),
+    login_btn: (i32, i32, i32, i32),
+    register_btn: (i32, i32, i32, i32),
+    hint: (i32, i32),
+}
+
+/// What a click landed on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LoginHit {
+    Username,
+    Password,
+    Login,
+    Register,
+}
+
+fn inside(r: (i32, i32, i32, i32), x: i32, y: i32) -> bool {
+    x >= r.0 && y >= r.1 && x < r.0 + r.2 && y < r.1 + r.3
+}
+
+impl LoginLayout {
+    /// The layout for an overlay `w` x `h` (the game's client area): a centred panel that
+    /// scales with the picture, so it fills the screen the same at 1080p and 4K.
+    fn for_size(w: i32, h: i32) -> Self {
+        let s = (h as f32 / 1080.0).clamp(0.5, 3.0);
+        let px = |v: f32| (v * s) as i32;
+        let pw = px(680.0).min(w - px(40.0)).max(px(380.0));
+        let ph = px(430.0).min(h - px(40.0)).max(px(250.0));
+        let x0 = (w - pw) / 2;
+        let y0 = (h - ph) / 2;
+        let pad = px(44.0).min(pw / 8);
+        let fx = x0 + pad;
+        let fw = pw - pad * 2;
+        let fh = px(46.0);
+        let bw = px(190.0).min((fw - px(14.0)) / 2);
+        let bh = px(46.0);
+        Self {
+            scale: s,
+            panel: (x0, y0, pw, ph),
+            title: (fx, y0 + px(26.0)),
+            message: (fx, y0 + px(100.0)),
+            user_label: (fx, y0 + px(130.0)),
+            user_box: (fx, y0 + px(154.0), fw, fh),
+            pass_label: (fx, y0 + px(216.0)),
+            pass_box: (fx, y0 + px(240.0), fw, fh),
+            login_btn: (fx, y0 + px(322.0), bw, bh),
+            register_btn: (fx + bw + px(14.0), y0 + px(322.0), bw, bh),
+            hint: (fx, y0 + px(386.0)),
+        }
+    }
+
+    fn hit(&self, x: i32, y: i32) -> Option<LoginHit> {
+        if inside(self.user_box, x, y) {
+            Some(LoginHit::Username)
+        } else if inside(self.pass_box, x, y) {
+            Some(LoginHit::Password)
+        } else if inside(self.login_btn, x, y) {
+            Some(LoginHit::Login)
+        } else if inside(self.register_btn, x, y) {
+            Some(LoginHit::Register)
+        } else {
+            None
+        }
+    }
+}
+
+/// A left click at overlay position (x, y) while the account window is open.
+fn login_click(chat: &mut ChatShared, x: i32, y: i32) {
+    let Some((_, _, w, h)) = chat.window_rect else {
+        return;
+    };
+    let hit = LoginLayout::for_size(w, h).hit(x, y);
+    chat.dirty = true;
+    let Some(form) = chat.login.as_mut() else {
+        return;
+    };
+    if form.play {
+        // Play: the main button (or the other one) closes the window; the game runs underneath.
+        if matches!(hit, Some(LoginHit::Login | LoginHit::Register)) {
+            chat.login = None;
+        }
+        return;
+    }
+    match hit {
+        Some(LoginHit::Username) => form.field = LoginField::Username,
+        Some(LoginHit::Password) => form.field = LoginField::Password,
+        Some(LoginHit::Login) => {
+            if let Some(req) = form.submit() {
+                chat.login_outbox.push(req);
+            }
+        }
+        Some(LoginHit::Register) => {
+            form.register = !form.register;
+            form.message = if form.register {
+                "register a new account".into()
+            } else {
+                "log in".into()
+            };
+        }
+        None => {}
+    }
 }
 
 struct ChatShared {
@@ -185,6 +320,9 @@ struct ChatShared {
     /// The `chat` switch: T opens chat. The overlay runs anyway, because the account window
     /// needs the same window and keyboard hook.
     chat_on: bool,
+    /// Where the overlay window is now (screen x, y, w, h), so the mouse hook can turn a click
+    /// into a position inside the window. Written by the overlay thread.
+    window_rect: Option<(i32, i32, i32, i32)>,
 }
 
 impl ChatShared {
@@ -201,6 +339,7 @@ impl ChatShared {
             login: None,
             login_outbox: Vec::new(),
             chat_on: true,
+            window_rect: None,
         }
     }
 
@@ -568,21 +707,8 @@ fn login_key(chat: &mut ChatShared, vk: u32, scan: u32, first: bool) {
             };
         }
         v if first && v == VK_RETURN as u32 => {
-            let username = form.username.trim().to_string();
-            let password = form.password.clone();
-            if form.busy {
-                // The previous login is still being checked.
-            } else if username.is_empty() || password.is_empty() {
-                form.message = "type a name and a password".into();
-            } else {
-                form.busy = true;
-                form.sent_at = Some(Instant::now());
-                form.message = if form.register {
-                    "registering...".into()
-                } else {
-                    "logging in...".into()
-                };
-                chat.login_outbox.push((username, password, form.register));
+            if let Some(req) = form.submit() {
+                chat.login_outbox.push(req);
             }
         }
         v if first && v == VK_F2 as u32 => {
@@ -611,6 +737,38 @@ fn login_key(chat: &mut ChatShared, vk: u32, scan: u32, first: bool) {
 
 fn modifier_down(key: windows_sys::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY) -> bool {
     unsafe { (GetAsyncKeyState(key as i32) as u16 & 0x8000) != 0 }
+}
+
+/// B125: mouse clicks for the account window. Like the keyboard hook, it exists because the
+/// game keeps focus: our window is click-through, so a left click is taken here, mapped into
+/// the window with [`ChatShared::window_rect`], and never reaches the game while the window is
+/// up. With no account window (or the game not in front) every click passes through.
+unsafe extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if code < 0 {
+        return CallNextHookEx(HHOOK::default(), code, wparam, lparam);
+    }
+    let Some(state) = HOOK_STATE.get() else {
+        return CallNextHookEx(HHOOK::default(), code, wparam, lparam);
+    };
+    let msg = wparam as u32;
+    let (down, up) = (msg == WM_LBUTTONDOWN, msg == WM_LBUTTONUP);
+    if !down && !up {
+        return CallNextHookEx(HHOOK::default(), code, wparam, lparam);
+    }
+    let Ok(mut chat) = state.shared.lock() else {
+        return CallNextHookEx(HHOOK::default(), code, wparam, lparam);
+    };
+    if chat.login.is_none() || !foreground_in_our_process() {
+        return CallNextHookEx(HHOOK::default(), code, wparam, lparam);
+    }
+    if down {
+        // SAFETY: a WH_MOUSE_LL callback's lparam is an MSLLHOOKSTRUCT.
+        let at = unsafe { &*(lparam as *const MSLLHOOKSTRUCT) };
+        if let Some((x, y, _, _)) = chat.window_rect {
+            login_click(&mut chat, at.pt.x - x, at.pt.y - y);
+        }
+    }
+    1 as LRESULT
 }
 
 /// Translate a virtual key into text using the foreground window's layout
@@ -743,6 +901,11 @@ unsafe fn overlay_main(shared: Arc<Mutex<ChatShared>>, log: impl Fn(String)) {
         log("chat: SetWindowsHookExW failed".into());
         return;
     };
+    // The account window's clicks (B125). Without it the window still works from the keyboard.
+    let mouse = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook), inst, 0);
+    if mouse.is_null() {
+        log("chat: mouse hook failed; the account window is keyboard only".into());
+    }
 
     let shared = &HOOK_STATE.get().expect("hook state was just set").shared;
 
@@ -806,6 +969,8 @@ unsafe fn overlay_main(shared: Arc<Mutex<ChatShared>>, log: impl Fn(String)) {
                 std::thread::sleep(Duration::from_millis(50));
                 continue;
             };
+            // The mouse hook turns a click into a position inside this window.
+            s.window_rect = Some(rect);
             let click = std::mem::take(&mut s.click_pending);
             // A login whose answer never came (an unreliable packet was lost) goes again.
             if let Some(form) = s.login.as_mut() {
@@ -820,13 +985,17 @@ unsafe fn overlay_main(shared: Arc<Mutex<ChatShared>>, log: impl Fn(String)) {
                 }
             }
             let has_lines = s.has_visible_lines();
-            let rows = if (s.open || s.login.is_some() || has_lines) && s.dirty {
+            let draw = if (s.open || s.login.is_some() || has_lines) && s.dirty {
                 s.dirty = false;
-                Some(build_rows(&s, blink_on))
+                Some(match &s.login {
+                    // The account window is its own full-screen design, not chat rows.
+                    Some(form) => Draw::Login(form.clone()),
+                    None => Draw::Chat(build_rows(&s, blink_on)),
+                })
             } else {
                 None
             };
-            (rows, click)
+            (draw, click)
         };
         if click {
             play_click();
@@ -843,13 +1012,16 @@ unsafe fn overlay_main(shared: Arc<Mutex<ChatShared>>, log: impl Fn(String)) {
                 let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
                 visible = true;
             }
-            if let Some(rows) = action {
+            if let Some(action) = action {
                 if renderer_size != Some((w, h)) {
                     renderer = Renderer::new(hwnd, w, h);
                     renderer_size = Some((w, h));
                 }
                 if let Some(r) = renderer.as_mut() {
-                    r.render(&rows);
+                    match action {
+                        Draw::Chat(rows) => r.render(&rows),
+                        Draw::Login(form) => r.render_login(&form, blink_on),
+                    }
                 }
             }
         }
@@ -988,56 +1160,14 @@ impl Row {
     }
 }
 
-/// B125: the account window's rows. The active field is the highlighted `input` row.
-fn login_rows(form: &LoginForm, blink_on: bool) -> Vec<Row> {
-    let cursor = |f: LoginField| {
-        if blink_on && form.field == f && !form.play {
-            "|"
-        } else {
-            ""
-        }
-    };
-    let field = |label: &str, text: String, f: LoginField| Row {
-        segments: vec![
-            Segment {
-                text: format!("{label}: "),
-                color: ACCENT_COLOR,
-            },
-            Segment {
-                text: format!("{text}{}", cursor(f)),
-                color: TEXT_COLOR,
-            },
-        ],
-        input: form.field == f && !form.play,
-    };
-    let masked: String = form.password.chars().map(|_| '*').collect();
-    let hint = if form.play {
-        "Enter: play".to_string()
-    } else if form.busy {
-        "waiting for the server...".to_string()
-    } else {
-        format!(
-            "Tab: next field   Enter: {}   F2: register   F3: log in",
-            if form.register { "register" } else { "log in" }
-        )
-    };
-    vec![
-        Row::message(
-            format!("ReVIved account  |  {}", form.message),
-            SYSTEM_COLOR,
-        ),
-        field("Name    ", form.username.clone(), LoginField::Username),
-        field("Password", masked, LoginField::Password),
-        Row::message(hint, SYSTEM_COLOR),
-    ]
+/// What the overlay thread draws this pass: the chat box, or the account window.
+enum Draw {
+    Chat(Vec<Row>),
+    Login(LoginForm),
 }
 
 /// Turn the shared chat state into rows ready for the renderer.
 fn build_rows(shared: &ChatShared, blink_on: bool) -> Vec<Row> {
-    // B125: the account window hides the chat behind it: it is what the keyboard talks to.
-    if let Some(form) = &shared.login {
-        return login_rows(form, blink_on);
-    }
     let mut rows: Vec<Row> = shared
         .visible_lines()
         .into_iter()
@@ -1223,11 +1353,18 @@ struct Renderer {
     old_color: HGDIOBJ,
     old_mask: HGDIOBJ,
     font: HFONT,
+    /// Big bold font of the account window's title.
+    title_font: HFONT,
+    /// Bold font of the account window's buttons.
+    mid_font: HFONT,
     old_font: HGDIOBJ,
     /// Rows cleared last frame (full width), so the next clear can cover both
     /// the old and the new box without wiping the whole screen.
     cleared_y0: i32,
     cleared_h: i32,
+    /// The account window was drawn last: the next chat frame must wipe the whole screen
+    /// first, or the login screen's pixels would stay around the small chat box.
+    login_drawn: bool,
 }
 
 impl Renderer {
@@ -1260,6 +1397,26 @@ impl Renderer {
                 face.as_ptr(),
             )
         };
+        // The account window's title and button fonts, same face as the chat.
+        let make = |height: f32, weight: i32| unsafe {
+            CreateFontW(
+                -(height * scale) as i32,
+                0,
+                0,
+                0,
+                weight,
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET as u32,
+                0,
+                0,
+                ANTIALIASED_QUALITY as u32,
+                (DEFAULT_PITCH | FF_DONTCARE) as u32,
+                face.as_ptr(),
+            )
+        };
+        let (title_font, mid_font) = (make(34.0, FW_BOLD as i32), make(20.0, FW_BOLD as i32));
         let old_font = unsafe { SelectObject(mask_dc, font) };
         unsafe {
             SetBkMode(mask_dc, TRANSPARENT as i32);
@@ -1281,13 +1438,21 @@ impl Renderer {
             old_color,
             old_mask,
             font,
+            title_font,
+            mid_font,
             old_font,
             cleared_y0: 0,
             cleared_h: 0,
+            login_drawn: false,
         })
     }
 
     unsafe fn render(&mut self, rows: &[Row]) {
+        if self.login_drawn {
+            // Coming back from the account window (closed): its full-screen drawing must go.
+            self.login_drawn = false;
+            unsafe { self.clear_all() };
+        }
         unsafe { self.compose(rows) };
         unsafe { self.present() };
     }
@@ -1445,6 +1610,251 @@ impl Renderer {
             }
         }
     }
+
+    // ---- B125: the full-screen account window ----
+
+    /// Wipes both DIBs: the account window redraws every pixel it wants.
+    unsafe fn clear_all(&mut self) {
+        let len = self.width as usize * self.height as usize * 4;
+        unsafe {
+            std::ptr::write_bytes(self.mask_bits as *mut u8, 0, len);
+            std::ptr::write_bytes(self.color_bits as *mut u8, 0, len);
+        }
+    }
+
+    /// One pixel, alpha-over, with coverage `m` (0..255) of `color`.
+    unsafe fn put(&mut self, x: i32, y: i32, color: (u32, u32, u32), m: u32) {
+        if m == 0 || x < 0 || y < 0 || x >= self.width || y >= self.height {
+            return;
+        }
+        let idx = y as usize * self.width as usize + x as usize;
+        unsafe { blend_text(self.color_bits.add(idx), m, color) };
+    }
+
+    /// Fills a rectangle with `color` at `alpha` (0..255), corners rounded by `radius`.
+    unsafe fn fill_rect(
+        &mut self,
+        r: (i32, i32, i32, i32),
+        color: (u32, u32, u32),
+        alpha: u32,
+        radius: i32,
+    ) {
+        let (x0, y0, w, h) = r;
+        for y in 0..h {
+            for x in 0..w {
+                let cov = corner_coverage(x, y, w, h, radius);
+                if cov == 0 {
+                    continue;
+                }
+                unsafe { self.put(x0 + x, y0 + y, color, cov * alpha / 255) };
+            }
+        }
+    }
+
+    /// Width of `text` in `font` pixels (the mask DC measures it, as `text_at` draws it).
+    unsafe fn measure(&self, text: &str, font: HFONT) -> i32 {
+        unsafe {
+            SelectObject(self.mask_dc, font);
+            text_width(self.mask_dc, text)
+        }
+    }
+
+    /// Draws `text` at (x, y), clipped to the window, and returns its width. (x, y) must be
+    /// inside; the glyph band is cleared from the mask first, so old text under it can't ghost.
+    unsafe fn text_at(
+        &mut self,
+        text: &str,
+        x: i32,
+        y: i32,
+        color: (u32, u32, u32),
+        font: HFONT,
+    ) -> i32 {
+        if text.is_empty() || x < 0 || y < 0 || x >= self.width || y >= self.height {
+            return 0;
+        }
+        let wide: Vec<u16> = text.encode_utf16().collect();
+        unsafe {
+            SelectObject(self.mask_dc, font);
+            let mut size = SIZE { cx: 0, cy: 0 };
+            GetTextExtentPoint32W(self.mask_dc, wide.as_ptr(), wide.len() as i32, &mut size);
+            let (tw, th) = (size.cx, size.cy);
+            for row in y..(y + th).min(self.height) {
+                std::ptr::write_bytes(
+                    self.mask_bits
+                        .add(row as usize * self.width as usize + x as usize),
+                    0,
+                    tw.min(self.width - x) as usize,
+                );
+            }
+            TextOutW(self.mask_dc, x, y, wide.as_ptr(), wide.len() as i32);
+            for row in y..(y + th).min(self.height) {
+                for col in x..(x + tw).min(self.width) {
+                    let idx = row as usize * self.width as usize + col as usize;
+                    let m = (*self.mask_bits.add(idx) >> 16) & 0xFF;
+                    if m > 0 {
+                        blend_text(self.color_bits.add(idx), m, color);
+                    }
+                }
+            }
+            tw
+        }
+    }
+
+    /// One input field of the account window: label above, box with a border (accent when it
+    /// has the keyboard), the text, and a caret while focused.
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn login_field(
+        &mut self,
+        r: (i32, i32, i32, i32),
+        label_at: (i32, i32),
+        label: &str,
+        text: &str,
+        focused: bool,
+        caret: bool,
+        font: HFONT,
+        scale: f32,
+    ) {
+        let (x, y, w, h) = r;
+        unsafe { self.text_at(label, label_at.0, label_at.1, (150, 156, 170), font) };
+        let border = if focused { ACCENT_COLOR } else { (60, 66, 86) };
+        unsafe {
+            self.fill_rect((x, y, w, h), (24, 28, 40), 255, (8.0 * scale) as i32);
+            let t = (2.0 * scale).max(1.0) as i32;
+            for edge in [
+                (x, y, w, t),
+                (x, y + h - t, w, t),
+                (x, y, t, h),
+                (x + w - t, y, t, h),
+            ] {
+                self.fill_rect(edge, border, 255, 0);
+            }
+            let pad = (12.0 * scale) as i32;
+            let ty = y + h / 3;
+            let tw = self.text_at(text, x + pad, ty, TEXT_COLOR, font);
+            if focused && caret {
+                self.fill_rect(
+                    (
+                        x + pad + tw + 2,
+                        y + h / 4,
+                        (2.0 * scale).max(1.0) as i32,
+                        h / 2,
+                    ),
+                    ACCENT_COLOR,
+                    255,
+                    0,
+                );
+            }
+        }
+    }
+
+    /// A button: filled in the accent colour (primary) or outlined (secondary), label centred.
+    unsafe fn login_button(
+        &mut self,
+        r: (i32, i32, i32, i32),
+        text: &str,
+        primary: bool,
+        font: HFONT,
+        scale: f32,
+    ) {
+        let (x, y, w, h) = r;
+        let tw = unsafe { self.measure(text, font) };
+        let tx = x + (w - tw) / 2;
+        let ty = y + h / 3;
+        unsafe {
+            if primary {
+                self.fill_rect(r, ACCENT_COLOR, 255, (8.0 * scale) as i32);
+                self.text_at(text, tx, ty, (24, 26, 34), font);
+            } else {
+                self.fill_rect(r, (24, 28, 40), 255, (8.0 * scale) as i32);
+                let t = (2.0 * scale).max(1.0) as i32;
+                for edge in [
+                    (x, y, w, t),
+                    (x, y + h - t, w, t),
+                    (x, y, t, h),
+                    (x + w - t, y, t, h),
+                ] {
+                    self.fill_rect(edge, (60, 66, 86), 255, 0);
+                }
+                self.text_at(text, tx, ty, (200, 205, 215), font);
+            }
+        }
+    }
+
+    /// The account window: the game dimmed, a centred panel with two fields and two buttons.
+    unsafe fn render_login(&mut self, form: &LoginForm, blink_on: bool) {
+        self.login_drawn = true;
+        unsafe { self.compose_login(form, blink_on) };
+        unsafe { self.present() };
+    }
+
+    unsafe fn compose_login(&mut self, form: &LoginForm, blink_on: bool) {
+        let (title_font, mid_font, font) = (self.title_font, self.mid_font, self.font);
+        let (w, h) = (self.width, self.height);
+        let l = LoginLayout::for_size(w, h);
+        let s = l.scale;
+        unsafe { self.clear_all() };
+        // Dim the game behind the window; the panel is drawn over it.
+        for y in 0..h {
+            for x in 0..w {
+                unsafe { self.put(x, y, (6, 8, 14), 150) };
+            }
+        }
+        unsafe { self.fill_rect(l.panel, (16, 19, 29), 245, (16.0 * s) as i32) };
+        unsafe { self.text_at("ReVIved", l.title.0, l.title.1, ACCENT_COLOR, title_font) };
+        let msg_color = if form.play {
+            (140, 220, 150)
+        } else if form.busy {
+            (150, 156, 170)
+        } else {
+            (190, 196, 210)
+        };
+        unsafe { self.text_at(&form.message, l.message.0, l.message.1, msg_color, font) };
+
+        let caret = blink_on && !form.busy;
+        let masked: String = form.password.chars().map(|_| '*').collect();
+        unsafe {
+            self.login_field(
+                l.user_box,
+                l.user_label,
+                "Account name",
+                &form.username,
+                form.field == LoginField::Username,
+                caret,
+                mid_font,
+                s,
+            );
+            self.login_field(
+                l.pass_box,
+                l.pass_label,
+                "Password",
+                &masked,
+                form.field == LoginField::Password,
+                caret,
+                mid_font,
+                s,
+            );
+        }
+        // The main button logs in, or is Play once the server said yes; the second registers.
+        let (main, other) = if form.play {
+            ("PLAY", "")
+        } else if form.register {
+            ("REGISTER", "LOG IN INSTEAD")
+        } else {
+            ("LOG IN", "REGISTER")
+        };
+        unsafe {
+            self.login_button(l.login_btn, main, true, mid_font, s);
+            if !other.is_empty() {
+                self.login_button(l.register_btn, other, false, mid_font, s);
+            }
+        }
+        let hint = if form.play {
+            "Enter or a click on Play closes this window; the game goes on."
+        } else {
+            "Tab: next field   Enter: send   F2: register   F3: log in   (or click)"
+        };
+        unsafe { self.text_at(hint, l.hint.0, l.hint.1, (120, 126, 140), font) };
+    }
 }
 
 impl Drop for Renderer {
@@ -1456,6 +1866,8 @@ impl Drop for Renderer {
             let _ = DeleteObject(self.color_bmp);
             let _ = DeleteObject(self.mask_bmp);
             let _ = DeleteObject(self.font);
+            let _ = DeleteObject(self.title_font);
+            let _ = DeleteObject(self.mid_font);
             let _ = DeleteDC(self.mem_dc);
             let _ = DeleteDC(self.mask_dc);
         }
@@ -1508,6 +1920,71 @@ unsafe fn text_width(dc: HDC, text: &str) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn middle(r: (i32, i32, i32, i32)) -> (i32, i32) {
+        (r.0 + r.2 / 2, r.1 + r.3 / 2)
+    }
+
+    #[test]
+    fn login_layout_hit_test_matches_the_fields_and_buttons() {
+        let l = LoginLayout::for_size(1920, 1080);
+        assert_eq!(
+            l.hit(middle(l.user_box).0, middle(l.user_box).1),
+            Some(LoginHit::Username)
+        );
+        assert_eq!(
+            l.hit(middle(l.pass_box).0, middle(l.pass_box).1),
+            Some(LoginHit::Password)
+        );
+        assert_eq!(
+            l.hit(middle(l.login_btn).0, middle(l.login_btn).1),
+            Some(LoginHit::Login)
+        );
+        assert_eq!(
+            l.hit(middle(l.register_btn).0, middle(l.register_btn).1),
+            Some(LoginHit::Register)
+        );
+        assert_eq!(l.hit(5, 5), None, "outside the panel is no control");
+        // The panel stays centred and inside a small window too (the scale shrinks).
+        let small = LoginLayout::for_size(800, 600);
+        assert!(small.panel.0 >= 0 && small.panel.1 >= 0);
+        assert!(small.panel.0 + small.panel.2 <= 800 && small.panel.1 + small.panel.3 <= 600);
+        assert!((small.panel.0 + small.panel.2 / 2 - 400).abs() <= 1);
+    }
+
+    #[test]
+    fn login_clicks_focus_fields_and_submit() {
+        let mut s = ChatShared::new();
+        s.window_rect = Some((0, 0, 1920, 1080));
+        s.login = Some(LoginForm::new("log in"));
+        let l = LoginLayout::for_size(1920, 1080);
+        // Clicking the password field moves the keyboard there.
+        login_click(&mut s, middle(l.pass_box).0, middle(l.pass_box).1);
+        assert_eq!(s.login.as_ref().unwrap().field, LoginField::Password);
+        // Empty fields: the button says what is missing and nothing is sent.
+        login_click(&mut s, middle(l.login_btn).0, middle(l.login_btn).1);
+        assert!(s.login_outbox.is_empty());
+        assert!(s.login.as_ref().unwrap().message.contains("name"));
+        {
+            let f = s.login.as_mut().unwrap();
+            f.username = "choccy".into();
+            f.password = "pw".into();
+        }
+        login_click(&mut s, middle(l.login_btn).0, middle(l.login_btn).1);
+        assert_eq!(s.login_outbox, vec![("choccy".into(), "pw".into(), false)]);
+        // A second click while the server checks it sends nothing more.
+        login_click(&mut s, middle(l.login_btn).0, middle(l.login_btn).1);
+        assert_eq!(s.login_outbox.len(), 1);
+        // Register: the second button toggles the mode instead of sending.
+        let f = s.login.as_mut().unwrap();
+        f.busy = false;
+        login_click(&mut s, middle(l.register_btn).0, middle(l.register_btn).1);
+        assert!(s.login.as_ref().unwrap().register);
+        // Once the server said yes, a click on the main button closes the window.
+        s.login.as_mut().unwrap().play = true;
+        login_click(&mut s, middle(l.login_btn).0, middle(l.login_btn).1);
+        assert!(s.login.is_none());
+    }
 
     #[test]
     fn input_is_capped_and_submits_once() {
