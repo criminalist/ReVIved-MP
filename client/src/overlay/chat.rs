@@ -229,9 +229,11 @@ impl LoginLayout {
         let pad = px(44.0).min(pw / 8);
         let fx = x0 + pad;
         let fw = pw - pad * 2;
-        let fh = px(46.0);
-        let bw = px(190.0).min((fw - px(14.0)) / 2);
-        let bh = px(46.0);
+        let fh = px(48.0);
+        // Both buttons are the same size, half the field width each: one style, one grid.
+        let gap = px(14.0);
+        let bw = (fw - gap) / 2;
+        let bh = px(48.0);
         Self {
             scale: s,
             panel: (x0, y0, pw, ph),
@@ -242,7 +244,7 @@ impl LoginLayout {
             pass_label: (fx, y0 + px(216.0)),
             pass_box: (fx, y0 + px(240.0), fw, fh),
             login_btn: (fx, y0 + px(322.0), bw, bh),
-            register_btn: (fx + bw + px(14.0), y0 + px(322.0), bw, bh),
+            register_btn: (fx + bw + gap, y0 + px(322.0), bw, bh),
             hint: (fx, y0 + px(386.0)),
         }
     }
@@ -1357,6 +1359,8 @@ struct Renderer {
     title_font: HFONT,
     /// Bold font of the account window's buttons.
     mid_font: HFONT,
+    /// Font of the text typed into the account window's fields (as tall as the field allows).
+    field_font: HFONT,
     old_font: HGDIOBJ,
     /// Rows cleared last frame (full width), so the next clear can cover both
     /// the old and the new box without wiping the whole screen.
@@ -1416,7 +1420,11 @@ impl Renderer {
                 face.as_ptr(),
             )
         };
-        let (title_font, mid_font) = (make(34.0, FW_BOLD as i32), make(20.0, FW_BOLD as i32));
+        let (title_font, mid_font, field_font) = (
+            make(34.0, FW_BOLD as i32),
+            make(20.0, FW_BOLD as i32),
+            make(26.0, FW_NORMAL as i32),
+        );
         let old_font = unsafe { SelectObject(mask_dc, font) };
         unsafe {
             SetBkMode(mask_dc, TRANSPARENT as i32);
@@ -1440,6 +1448,7 @@ impl Renderer {
             font,
             title_font,
             mid_font,
+            field_font,
             old_font,
             cleared_y0: 0,
             cleared_h: 0,
@@ -1659,6 +1668,17 @@ impl Renderer {
         }
     }
 
+    /// One line's height in `font` (measured on "Ag", so empty text has one too).
+    unsafe fn line_height(&self, font: HFONT) -> i32 {
+        unsafe {
+            SelectObject(self.mask_dc, font);
+            let probe: Vec<u16> = "Ag".encode_utf16().collect();
+            let mut size = SIZE { cx: 0, cy: 0 };
+            GetTextExtentPoint32W(self.mask_dc, probe.as_ptr(), probe.len() as i32, &mut size);
+            size.cy
+        }
+    }
+
     /// Draws `text` at (x, y), clipped to the window, and returns its width. (x, y) must be
     /// inside; the glyph band is cleared from the mask first, so old text under it can't ghost.
     unsafe fn text_at(
@@ -1715,30 +1735,29 @@ impl Renderer {
         scale: f32,
     ) {
         let (x, y, w, h) = r;
-        unsafe { self.text_at(label, label_at.0, label_at.1, (150, 156, 170), font) };
-        let border = if focused { ACCENT_COLOR } else { (60, 66, 86) };
+        let label_font = self.font;
+        unsafe { self.text_at(label, label_at.0, label_at.1, (150, 156, 170), label_font) };
+        let radius = (10.0 * scale) as i32;
+        let border = if focused { ACCENT_COLOR } else { (64, 70, 90) };
+        let th = unsafe { self.line_height(font) };
+        // The text is centred in the field: the field is as tall as it is for the text to fit.
+        let ty = y + (h - th) / 2;
         unsafe {
-            self.fill_rect((x, y, w, h), (24, 28, 40), 255, (8.0 * scale) as i32);
+            // The border is a rounded ring: the outer rounded box in the border colour, the
+            // inner one in the field colour. (Four straight strips left square corners.)
+            self.fill_rect((x, y, w, h), border, 255, radius);
             let t = (2.0 * scale).max(1.0) as i32;
-            for edge in [
-                (x, y, w, t),
-                (x, y + h - t, w, t),
-                (x, y, t, h),
-                (x + w - t, y, t, h),
-            ] {
-                self.fill_rect(edge, border, 255, 0);
-            }
-            let pad = (12.0 * scale) as i32;
-            let ty = y + h / 3;
+            self.fill_rect(
+                (x + t, y + t, w - 2 * t, h - 2 * t),
+                (22, 26, 38),
+                255,
+                (radius - t).max(0),
+            );
+            let pad = (14.0 * scale) as i32;
             let tw = self.text_at(text, x + pad, ty, TEXT_COLOR, font);
             if focused && caret {
                 self.fill_rect(
-                    (
-                        x + pad + tw + 2,
-                        y + h / 4,
-                        (2.0 * scale).max(1.0) as i32,
-                        h / 2,
-                    ),
+                    (x + pad + tw + 2, ty, (2.0 * scale).max(1.0) as i32, th),
                     ACCENT_COLOR,
                     255,
                     0,
@@ -1758,24 +1777,25 @@ impl Renderer {
     ) {
         let (x, y, w, h) = r;
         let tw = unsafe { self.measure(text, font) };
-        let tx = x + (w - tw) / 2;
-        let ty = y + h / 3;
+        let th = unsafe { self.line_height(font) };
+        let (tx, ty) = (x + (w - tw) / 2, y + (h - th) / 2);
+        let radius = (10.0 * scale) as i32;
         unsafe {
+            // Both buttons share one shape (same size, radius, centred label); only the fill
+            // says which is primary.
             if primary {
-                self.fill_rect(r, ACCENT_COLOR, 255, (8.0 * scale) as i32);
-                self.text_at(text, tx, ty, (24, 26, 34), font);
+                self.fill_rect(r, ACCENT_COLOR, 255, radius);
+                self.text_at(text, tx, ty, (22, 24, 32), font);
             } else {
-                self.fill_rect(r, (24, 28, 40), 255, (8.0 * scale) as i32);
+                self.fill_rect(r, (64, 70, 90), 255, radius);
                 let t = (2.0 * scale).max(1.0) as i32;
-                for edge in [
-                    (x, y, w, t),
-                    (x, y + h - t, w, t),
-                    (x, y, t, h),
-                    (x + w - t, y, t, h),
-                ] {
-                    self.fill_rect(edge, (60, 66, 86), 255, 0);
-                }
-                self.text_at(text, tx, ty, (200, 205, 215), font);
+                self.fill_rect(
+                    (x + t, y + t, w - 2 * t, h - 2 * t),
+                    (22, 26, 38),
+                    255,
+                    (radius - t).max(0),
+                );
+                self.text_at(text, tx, ty, (210, 214, 224), font);
             }
         }
     }
@@ -1788,7 +1808,8 @@ impl Renderer {
     }
 
     unsafe fn compose_login(&mut self, form: &LoginForm, blink_on: bool) {
-        let (title_font, mid_font, font) = (self.title_font, self.mid_font, self.font);
+        let (title_font, mid_font, field_font, font) =
+            (self.title_font, self.mid_font, self.field_font, self.font);
         let (w, h) = (self.width, self.height);
         let l = LoginLayout::for_size(w, h);
         let s = l.scale;
@@ -1820,7 +1841,7 @@ impl Renderer {
                 &form.username,
                 form.field == LoginField::Username,
                 caret,
-                mid_font,
+                field_font,
                 s,
             );
             self.login_field(
@@ -1830,7 +1851,7 @@ impl Renderer {
                 &masked,
                 form.field == LoginField::Password,
                 caret,
-                mid_font,
+                field_font,
                 s,
             );
         }
@@ -1868,6 +1889,7 @@ impl Drop for Renderer {
             let _ = DeleteObject(self.font);
             let _ = DeleteObject(self.title_font);
             let _ = DeleteObject(self.mid_font);
+            let _ = DeleteObject(self.field_font);
             let _ = DeleteDC(self.mem_dc);
             let _ = DeleteDC(self.mask_dc);
         }
