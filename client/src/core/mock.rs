@@ -12,12 +12,33 @@ use crate::game::{Camera, GameApi, PuppetId};
 /// One recorded call into the mock's write side.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Call {
-    PuppetCreate { model: u32, result: Option<PuppetId> },
-    PuppetApply { id: PuppetId, dt: f32 },
-    PuppetRemove { id: PuppetId },
-    SetWorld { clock_minutes: Option<u32>, weather: Option<u32> },
-    AmbientHost { host: u8, is_me: bool },
-    AmbientApply { server_time_us: u64, count: usize },
+    PuppetCreate {
+        model: u32,
+        result: Option<PuppetId>,
+    },
+    PuppetApply {
+        id: PuppetId,
+        dt: f32,
+    },
+    PuppetRemove {
+        id: PuppetId,
+    },
+    SetWorld {
+        clock_minutes: Option<u32>,
+        weather: Option<u32>,
+    },
+    AmbientHost {
+        host: u8,
+        is_me: bool,
+    },
+    AmbientApply {
+        server_time_us: u64,
+        count: usize,
+    },
+    /// B125: the local player was moved to a saved place.
+    Teleport {
+        pos: [f64; 3],
+    },
 }
 
 /// A puppet as the mock sees it.
@@ -60,7 +81,10 @@ impl MockGame {
     /// In the world, local player standing at the origin, camera behind it looking along +y,
     /// map closed, room for 16 puppets.
     pub fn new() -> Self {
-        let local = PlayerState { health: 200, ..Default::default() };
+        let local = PlayerState {
+            health: 200,
+            ..Default::default()
+        };
         Self {
             in_world: true,
             camera: Some(Self::chase_camera(&local)),
@@ -79,7 +103,12 @@ impl MockGame {
 
     /// Not in the world yet (loading or title screen): every reader returns `None`.
     pub fn loading() -> Self {
-        Self { in_world: false, local: None, camera: None, ..Self::new() }
+        Self {
+            in_world: false,
+            local: None,
+            camera: None,
+            ..Self::new()
+        }
     }
 
     /// A simple perspective camera 5 m behind and 2 m above the player, looking along its heading
@@ -87,7 +116,11 @@ impl MockGame {
     pub fn chase_camera(p: &PlayerState) -> Camera {
         let (s, c) = (p.heading.sin() as f64, p.heading.cos() as f64);
         let fwd = [-s, c, 0.0];
-        let pos = [p.pos[0] - fwd[0] * 5.0, p.pos[1] - fwd[1] * 5.0, p.pos[2] + 2.0];
+        let pos = [
+            p.pos[0] - fwd[0] * 5.0,
+            p.pos[1] - fwd[1] * 5.0,
+            p.pos[2] + 2.0,
+        ];
         let right = [c, s, 0.0];
         let up = [0.0, 0.0, 1.0];
         // Rows map camera-relative world axes to clip (x = right, y = up, w = forward).
@@ -136,11 +169,19 @@ impl GameApi for MockGame {
     }
 
     fn local_state(&self) -> Option<PlayerState> {
-        if self.in_world { self.local } else { None }
+        if self.in_world {
+            self.local
+        } else {
+            None
+        }
     }
 
     fn camera(&self) -> Option<Camera> {
-        if self.in_world { self.camera } else { None }
+        if self.in_world {
+            self.camera
+        } else {
+            None
+        }
     }
 
     fn map_to_screen(&self, world: [f64; 3]) -> Option<[f32; 2]> {
@@ -154,7 +195,14 @@ impl GameApi for MockGame {
         let result = (self.in_world && self.puppets.len() < self.max_puppets).then(|| {
             let id = PuppetId(self.next_id);
             self.next_id += 1;
-            self.puppets.insert(id, MockPuppet { model, state: None, applies: 0 });
+            self.puppets.insert(
+                id,
+                MockPuppet {
+                    model,
+                    state: None,
+                    applies: 0,
+                },
+            );
             id
         });
         self.calls.push(Call::PuppetCreate { model, result });
@@ -181,7 +229,10 @@ impl GameApi for MockGame {
         if weather.is_some() {
             self.weather = weather;
         }
-        self.calls.push(Call::SetWorld { clock_minutes, weather });
+        self.calls.push(Call::SetWorld {
+            clock_minutes,
+            weather,
+        });
     }
 
     fn ambient_host(&mut self, host: u8, is_me: bool) {
@@ -193,8 +244,18 @@ impl GameApi for MockGame {
     }
 
     fn ambient_apply(&mut self, server_time_us: u64, entities: &[revived_proto::AmbientEntity]) {
-        self.calls.push(Call::AmbientApply { server_time_us, count: entities.len() });
+        self.calls.push(Call::AmbientApply {
+            server_time_us,
+            count: entities.len(),
+        });
         self.ambient_seen.extend_from_slice(entities);
+    }
+
+    fn teleport(&mut self, pos: [f64; 3]) {
+        if let Some(l) = self.local.as_mut() {
+            l.pos = pos;
+        }
+        self.calls.push(Call::Teleport { pos });
     }
 }
 
@@ -245,7 +306,9 @@ mod tests {
         let p = g.local_state().unwrap();
         assert_eq!(p.move_mode, MoveMode::Sprint);
         let cam = g.camera().unwrap();
-        let ahead = cam.project([p.pos[0] + 10.0, p.pos[1], p.pos[2] + 2.0]).unwrap();
+        let ahead = cam
+            .project([p.pos[0] + 10.0, p.pos[1], p.pos[2] + 2.0])
+            .unwrap();
         assert!((ahead[0] - 0.5).abs() < 1e-4 && (ahead[1] - 0.5).abs() < 1e-4);
     }
 
@@ -267,7 +330,10 @@ mod tests {
         assert_ne!(a, b);
         assert!(g.puppet_create(33).is_none(), "limit reached");
 
-        let s = PlayerState { pos: [1.0, 2.0, 3.0], ..Default::default() };
+        let s = PlayerState {
+            pos: [1.0, 2.0, 3.0],
+            ..Default::default()
+        };
         g.puppet_apply(a, &s, 0.05);
         g.puppet_apply(a, &s, 0.05);
         assert_eq!(g.puppets[&a].applies, 2);
@@ -282,7 +348,13 @@ mod tests {
 
         let calls = g.take_calls();
         assert_eq!(calls.len(), 9);
-        assert_eq!(calls[2], Call::PuppetCreate { model: 33, result: None });
+        assert_eq!(
+            calls[2],
+            Call::PuppetCreate {
+                model: 33,
+                result: None
+            }
+        );
         assert!(g.calls.is_empty());
     }
 

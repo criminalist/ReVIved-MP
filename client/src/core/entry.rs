@@ -27,9 +27,9 @@ use windows_sys::Win32::System::ProcessStatus::{EnumProcessModules, GetModuleBas
 use windows_sys::Win32::System::SystemServices::{DLL_PROCESS_ATTACH, DLL_PROCESS_DETACH};
 use windows_sys::Win32::System::Threading::{CreateThread, GetCurrentProcess};
 
-use super::tick::Ticker;
 use super::config::Config;
 use super::session::{Phase, Session};
+use super::tick::Ticker;
 use crate::game::mem;
 use crate::game::real::RealGame;
 
@@ -74,16 +74,28 @@ fn title_image() -> Option<(usize, String)> {
     let mut handles = vec![std::ptr::null_mut::<c_void>(); 1024];
     let mut needed = 0u32;
     // SAFETY: our buffer and its size in bytes.
-    if unsafe { EnumProcessModules(GetCurrentProcess(), handles.as_mut_ptr(), (handles.len() * 8) as u32, &mut needed) } == 0 {
+    if unsafe {
+        EnumProcessModules(
+            GetCurrentProcess(),
+            handles.as_mut_ptr(),
+            (handles.len() * 8) as u32,
+            &mut needed,
+        )
+    } == 0
+    {
         return None;
     }
     let count = (needed as usize / 8).min(handles.len());
     handles[..count].iter().find_map(|&h| {
         let mut name = [0u16; 260];
         // SAFETY: our buffer and its length.
-        let n = unsafe { GetModuleBaseNameW(GetCurrentProcess(), h, name.as_mut_ptr(), name.len() as u32) } as usize;
+        let n = unsafe {
+            GetModuleBaseNameW(GetCurrentProcess(), h, name.as_mut_ptr(), name.len() as u32)
+        } as usize;
         let name = String::from_utf16_lossy(&name[..n]);
-        name.to_ascii_lowercase().starts_with("larp-image-").then_some((h as usize, name))
+        name.to_ascii_lowercase()
+            .starts_with("larp-image-")
+            .then_some((h as usize, name))
     })
 }
 
@@ -97,7 +109,10 @@ fn write_status(path: &str, json: &str) {
 unsafe extern "system" fn main_thread(_: *mut c_void) -> u32 {
     let epoch = Instant::now();
     let dll = module_path(OUR_MODULE.load(Ordering::Relaxed) as HMODULE);
-    let dir = std::path::Path::new(&dll).parent().map(|p| p.to_path_buf()).unwrap_or_default();
+    let dir = std::path::Path::new(&dll)
+        .parent()
+        .map(|p| p.to_path_buf())
+        .unwrap_or_default();
 
     let mut config_note: String;
     let cfg = {
@@ -126,12 +141,21 @@ unsafe extern "system" fn main_thread(_: *mut c_void) -> u32 {
         }
         c
     };
-    let log_path = cfg.as_ref().and_then(|c| c.log.clone()).unwrap_or_else(|| dir.join("revived.log").display().to_string());
-    let log = Arc::new(Log { start: epoch, file: Mutex::new(File::create(&log_path).ok()) });
+    let log_path = cfg
+        .as_ref()
+        .and_then(|c| c.log.clone())
+        .unwrap_or_else(|| dir.join("revived.log").display().to_string());
+    let log = Arc::new(Log {
+        start: epoch,
+        file: Mutex::new(File::create(&log_path).ok()),
+    });
     let exe = module_path(std::ptr::null_mut());
     let exe_hash = sha256_file(&exe);
     log.line(&format!("ReVIved {VERSION} loaded from {dll}"));
-    log.line(&format!("larp exe {exe} SHA-256 {}", exe_hash.map(|h| hex(&h)).unwrap_or("unreadable".into())));
+    log.line(&format!(
+        "larp exe {exe} SHA-256 {}",
+        exe_hash.map(|h| hex(&h)).unwrap_or("unreadable".into())
+    ));
     log.line(&config_note);
     let Some(cfg) = cfg else { return 0 };
     // A121: split screen's one controller per game, before the title starts reading pads.
@@ -141,7 +165,9 @@ unsafe extern "system" fn main_thread(_: *mut c_void) -> u32 {
                 if matches!(pad, super::pads::Pad::Slot(_)) {
                     // 0.0.67: nobody watches this game's title screen; continue past it with A until in the world.
                     super::pads::set_auto_continue(true);
-                    format!("{note}; auto-continue: A on this controller every 2 s until in the world")
+                    format!(
+                        "{note}; auto-continue: A on this controller every 2 s until in the world"
+                    )
                 } else {
                     note
                 }
@@ -150,7 +176,11 @@ unsafe extern "system" fn main_thread(_: *mut c_void) -> u32 {
         });
     }
     if !cfg.active() {
-        log.line(if cfg.enabled { "off: no server set (revived.toml `server` or REVIVED_SERVER)" } else { "off: enabled = false" });
+        log.line(if cfg.enabled {
+            "off: no server set (revived.toml `server` or REVIVED_SERVER)"
+        } else {
+            "off: enabled = false"
+        });
         return 0;
     }
     let server = match cfg.server.to_socket_addrs().ok().and_then(|mut a| a.next()) {
@@ -183,7 +213,10 @@ unsafe extern "system" fn main_thread(_: *mut c_void) -> u32 {
             log.line(&format!("preset import: {result:?}"));
         }
         match crate::game::dedicated::install(base) {
-            Ok(()) => { dedicated_ready = true; log.line("dedicated: validated Xbox home callback installed"); }
+            Ok(()) => {
+                dedicated_ready = true;
+                log.line("dedicated: validated Xbox home callback installed");
+            }
             Err(e) => log.line(&format!("dedicated disabled: {e}")),
         }
     }
@@ -214,7 +247,9 @@ unsafe extern "system" fn main_thread(_: *mut c_void) -> u32 {
         let tlog = log.clone();
         let _ = std::thread::Builder::new()
             .name("revived-trace".into())
-            .spawn(move || crate::game::trace::run(crate::game::real::LOCAL_PLAYER, move |l| tlog.line(&l)));
+            .spawn(move || {
+                crate::game::trace::run(crate::game::real::LOCAL_PLAYER, move |l| tlog.line(&l))
+            });
     }
 
     let (to_tick, from_net) = channel();
@@ -232,12 +267,31 @@ unsafe extern "system" fn main_thread(_: *mut c_void) -> u32 {
     let nstop = stop.clone();
     if let Err(e) = std::thread::Builder::new()
         .name("revived-net".into())
-        .spawn(move || super::net::run(server, link_cfg, epoch, to_tick, from_tick, nstop, true, move |l| nlog.line(&l)))
+        .spawn(move || {
+            super::net::run(
+                server,
+                link_cfg,
+                epoch,
+                to_tick,
+                from_tick,
+                nstop,
+                true,
+                move |l| nlog.line(&l),
+            )
+        })
     {
         log.line(&format!("off: can't start the net thread: {e}"));
         return 0;
     }
-    log.line(&format!("tick at {} Hz on revived-main ({})", cfg.tick_hz, if cfg.puppets { "writes: puppets" } else { "read-only" }));
+    log.line(&format!(
+        "tick at {} Hz on revived-main ({})",
+        cfg.tick_hz,
+        if cfg.puppets {
+            "writes: puppets"
+        } else {
+            "read-only"
+        }
+    ));
 
     let frame = Arc::new(Mutex::new(crate::overlay::Frame::default()));
     if cfg.overlay {
@@ -252,7 +306,9 @@ unsafe extern "system" fn main_thread(_: *mut c_void) -> u32 {
     // B99: ambient sync (A80 does the game side through GameApi::ambient_*).
     session.ambient.on = cfg.ambient;
     if cfg.ambient {
-        log.line("ambient sync ON (B99): offering to host; the host's traffic and peds go to the game");
+        log.line(
+            "ambient sync ON (B99): offering to host; the host's traffic and peds go to the game",
+        );
     }
     session.puppets_on = cfg.puppets && !dedicated;
     if session.puppets_on {
@@ -261,13 +317,21 @@ unsafe extern "system" fn main_thread(_: *mut c_void) -> u32 {
 
     // The chat overlay is separate from the tag overlay: the launcher disables name tags by default
     // (REVIVED_OVERLAY=0) but players still need chat, so it has its own `chat` switch.
-    if cfg.chat {
+    // B125: it runs even with chat off, because the account window (server accounts) lives in the
+    // same overlay and needs its keyboard hook; `cfg.chat` only decides whether T opens chat.
+    {
         let clog = log.clone();
-        crate::overlay::chat::start(&cfg.name, move |l| clog.line(&l));
+        crate::overlay::chat::start(&cfg.name, cfg.chat, move |l| clog.line(&l));
     }
 
     // B92: the tick lives in a Ticker; in frame mode the look_pull hook runs it on the game's thread.
-    let ticker = Arc::new(Mutex::new(Ticker::new(session, game, cfg.tick_hz, from_net, to_net)));
+    let ticker = Arc::new(Mutex::new(Ticker::new(
+        session,
+        game,
+        cfg.tick_hz,
+        from_net,
+        to_net,
+    )));
     let frame_mode = frame_hooked && tick_on_frame;
     if frame_mode {
         super::frame::set_ticker(ticker.clone(), epoch);
@@ -286,13 +350,19 @@ unsafe extern "system" fn main_thread(_: *mut c_void) -> u32 {
     // REVIVED_RECORD_PATH: the local player's walk in revived-bot's path format, 10 lines a second.
     let mut record = std::env::var("REVIVED_RECORD_PATH").ok().and_then(|p| {
         let f = File::create(&p).ok();
-        log.line(&format!("recording the local player's path to {p}: {}", if f.is_some() { "on" } else { "can't create it" }));
+        log.line(&format!(
+            "recording the local player's path to {p}: {}",
+            if f.is_some() { "on" } else { "can't create it" }
+        ));
         f
     });
     let mut record_t0: Option<Instant> = None;
     let mut next_record = Instant::now();
     if let Some(f) = record.as_mut() {
-        let _ = writeln!(f, "# revived-bot path recorded by ReVIved {VERSION}: t x y z heading move");
+        let _ = writeln!(
+            f,
+            "# revived-bot path recorded by ReVIved {VERSION}: t x y z heading move"
+        );
     }
     loop {
         let now_us = epoch.elapsed().as_micros() as u64;
@@ -308,13 +378,23 @@ unsafe extern "system" fn main_thread(_: *mut c_void) -> u32 {
             let t = &mut *guard;
             out_log.0.append(&mut t.lines);
             let (session, game, budget) = (&mut t.session, &mut t.game, &mut t.budget);
-            if !session.in_world { stable_since = Instant::now(); }
-            if dedicated_ready && session.in_world && stable_since.elapsed() >= Duration::from_secs(3) && !session.join_alerts.is_empty() {
+            if !session.in_world {
+                stable_since = Instant::now();
+            }
+            if dedicated_ready
+                && session.in_world
+                && stable_since.elapsed() >= Duration::from_secs(3)
+                && !session.join_alerts.is_empty()
+            {
                 crate::game::dedicated::announce(session.join_alerts.drain(..));
             }
             if dedicated_ready {
                 crate::game::dedicated::set_session(session.rtt_us, session.player_id);
-                crate::game::dedicated::publish(&session.views, session.camera.as_ref(), session.in_world && stable_since.elapsed() >= Duration::from_secs(3));
+                crate::game::dedicated::publish(
+                    &session.views,
+                    session.camera.as_ref(),
+                    session.in_world && stable_since.elapsed() >= Duration::from_secs(3),
+                );
             }
             if cfg.overlay {
                 if let Ok(mut f) = frame.lock() {
@@ -325,15 +405,25 @@ unsafe extern "system" fn main_thread(_: *mut c_void) -> u32 {
             }
             if record.is_some() && Instant::now() >= next_record {
                 next_record = Instant::now() + Duration::from_millis(100);
-                let t = record_t0.get_or_insert_with(Instant::now).elapsed().as_secs_f64();
+                let t = record_t0
+                    .get_or_insert_with(Instant::now)
+                    .elapsed()
+                    .as_secs_f64();
                 rec_line = session.path_line(t);
             }
             if session.in_world != was_in_world {
                 was_in_world = session.in_world;
-                out_log.line(if was_in_world { "in the world" } else { "left the world (loading, menu or cutscene)" });
+                out_log.line(if was_in_world {
+                    "in the world"
+                } else {
+                    "left the world (loading, menu or cutscene)"
+                });
                 if was_in_world && cfg.pad.is_some() {
                     super::pads::set_auto_continue(false);
-                    out_log.line(&format!("auto-continue off: in the world ({} presses)", super::pads::AUTO_PRESSES.load(Ordering::Relaxed)));
+                    out_log.line(&format!(
+                        "auto-continue off: in the world ({} presses)",
+                        super::pads::AUTO_PRESSES.load(Ordering::Relaxed)
+                    ));
                 }
             }
             let now = Instant::now();
@@ -367,13 +457,19 @@ unsafe extern "system" fn main_thread(_: *mut c_void) -> u32 {
                             pp::FRAME_APPLIED.load(Ordering::Relaxed),
                             pp::FRAME_BUSY.load(Ordering::Relaxed),
                             pp::FRAME_MAX_US.load(Ordering::Relaxed),
-                            if pp::COPIES_OFF.load(Ordering::Relaxed) { "OFF (an apply took > 2 ms)" } else { "on" }
+                            if pp::COPIES_OFF.load(Ordering::Relaxed) {
+                                "OFF (an apply took > 2 ms)"
+                            } else {
+                                "on"
+                            }
                         ));
                     }
                 }
                 if dedicated_ready {
                     out_log.line(&crate::game::dedicated::report());
-                    if let Some(line) = crate::game::dedicated::take_menu_log() { out_log.line(&format!("menu: {line}")); }
+                    if let Some(line) = crate::game::dedicated::take_menu_log() {
+                        out_log.line(&format!("menu: {line}"));
+                    }
                 }
                 if session.puppets_on {
                     session.puppet_lines = game.puppet_report();
@@ -381,7 +477,10 @@ unsafe extern "system" fn main_thread(_: *mut c_void) -> u32 {
                         out_log.line(l);
                     }
                     if game.puppets_lost > 0 {
-                        out_log.line(&format!("puppets lost to the game and re-borrowed: {}", game.puppets_lost));
+                        out_log.line(&format!(
+                            "puppets lost to the game and re-borrowed: {}",
+                            game.puppets_lost
+                        ));
                     }
                 }
                 if let Some(r) = budget.take() {
@@ -392,7 +491,10 @@ unsafe extern "system" fn main_thread(_: *mut c_void) -> u32 {
             if let Some(path) = &cfg.status_file {
                 if now >= next_status {
                     next_status = now + Duration::from_secs(1);
-                    status_json = Some((path.clone(), session.status_json(VERSION, last_report.as_ref())));
+                    status_json = Some((
+                        path.clone(),
+                        session.status_json(VERSION, last_report.as_ref()),
+                    ));
                 }
             }
             ended = matches!(session.phase, Phase::Refused | Phase::Closed);
@@ -444,7 +546,16 @@ pub unsafe extern "system" fn DllMain(module: HMODULE, reason: u32, _: *mut c_vo
         // SAFETY: our own module handle.
         unsafe { DisableThreadLibraryCalls(module) };
         // SAFETY: a plain thread with our routine; it starts once the loader lock is free.
-        let thread = unsafe { CreateThread(std::ptr::null(), 0, Some(main_thread), std::ptr::null(), 0, std::ptr::null_mut()) };
+        let thread = unsafe {
+            CreateThread(
+                std::ptr::null(),
+                0,
+                Some(main_thread),
+                std::ptr::null(),
+                0,
+                std::ptr::null_mut(),
+            )
+        };
         if thread.is_null() {
             return FALSE;
         }

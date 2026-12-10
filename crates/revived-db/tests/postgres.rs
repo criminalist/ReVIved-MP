@@ -383,6 +383,63 @@ async fn ban_role_touch_and_password() {
     assert!(db.players().delete(player.id).await.unwrap());
 }
 
+#[tokio::test]
+#[ignore = "requires REVIVED_DB_TEST_URL"]
+async fn position_is_saved_loaded_and_checked() {
+    let db = test_db().await;
+    let username = unique("s");
+    let player = db
+        .players()
+        .create(NewPlayer::new(username.as_str()))
+        .await
+        .unwrap();
+
+    // Nothing saved yet.
+    assert_eq!(db.players().position(player.id).await.unwrap(), None);
+
+    db.players()
+        .save_position(player.id, [-1234.5, 678.25, 31.0])
+        .await
+        .unwrap();
+    assert_eq!(
+        db.players().position(player.id).await.unwrap(),
+        Some([-1234.5, 678.25, 31.0])
+    );
+    // Saving again replaces the place.
+    db.players()
+        .save_position(player.id, [1.0, 2.0, 3.0])
+        .await
+        .unwrap();
+    assert_eq!(
+        db.players().position(player.id).await.unwrap(),
+        Some([1.0, 2.0, 3.0])
+    );
+
+    // A non-finite coordinate is refused before SQL.
+    assert!(matches!(
+        db.players()
+            .save_position(player.id, [f64::NAN, 0.0, 0.0])
+            .await,
+        Err(Error::Invalid { .. })
+    ));
+    assert_eq!(
+        db.players().position(player.id).await.unwrap(),
+        Some([1.0, 2.0, 3.0]),
+        "the refused save changed nothing"
+    );
+    // An unknown account is an error, not a silent no-op.
+    assert!(matches!(
+        db.players().save_position(i64::MAX, [0.0; 3]).await,
+        Err(Error::PlayerNotFound(_))
+    ));
+    assert!(matches!(
+        db.players().position(i64::MAX).await,
+        Err(Error::PlayerNotFound(_))
+    ));
+
+    db.players().delete(player.id).await.unwrap();
+}
+
 #[test]
 #[ignore = "requires REVIVED_DB_TEST_URL"]
 fn blocking_facade_mirrors_async() {
@@ -399,6 +456,13 @@ fn blocking_facade_mirrors_async() {
     assert_eq!(
         db.players().get(player.id).unwrap().unwrap().username,
         username
+    );
+    db.players()
+        .save_position(player.id, [4.0, 5.0, 6.0])
+        .unwrap();
+    assert_eq!(
+        db.players().position(player.id).unwrap(),
+        Some([4.0, 5.0, 6.0])
     );
     assert!(db.players().delete(player.id).unwrap());
     db.shutdown().unwrap();

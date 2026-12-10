@@ -12,6 +12,8 @@
 //! weather = 0                 # weather type hash sent to joiners; 0 = leave the weather alone
 //! ambient = false             # B99/A80: share one player's traffic and pedestrians with everyone
 //! record = ""                 # B107: folder to record every player's path into ("" = off)
+//! database = ""               # B125: postgres:// URL for accounts (login window, saved position);
+//!                             # "" = no accounts (or set REVIVED_DATABASE_URL)
 //! ```
 
 use std::fmt;
@@ -33,6 +35,10 @@ pub struct Config {
     pub ambient: bool,
     /// B107: record each player's path into this folder (empty = off).
     pub record: String,
+    /// B125: PostgreSQL URL for accounts. Empty = no accounts (the server joins players as
+    /// before), unless `REVIVED_DATABASE_URL` is set. With a database, players log in or
+    /// register before joining, and their last position is saved on leave and restored on join.
+    pub database: String,
 }
 
 impl Default for Config {
@@ -49,6 +55,7 @@ impl Default for Config {
             weather: 0,
             ambient: false,
             record: String::new(),
+            database: String::new(),
         }
     }
 }
@@ -116,11 +123,17 @@ impl Config {
             if body.is_empty() {
                 continue;
             }
-            let (k, v) = body.split_once('=').ok_or_else(|| err("expected key = value".into()))?;
+            let (k, v) = body
+                .split_once('=')
+                .ok_or_else(|| err("expected key = value".into()))?;
             let (k, v) = (k.trim(), v.trim());
-            let string = || unquote(v).ok_or_else(|| err(format!("{k}: expected a \"quoted string\"")));
+            let string =
+                || unquote(v).ok_or_else(|| err(format!("{k}: expected a \"quoted string\"")));
             fn num<T: std::str::FromStr>(k: &str, v: &str, line: usize) -> Result<T, ConfigError> {
-                v.parse().map_err(|_| ConfigError { line, msg: format!("{k}: {v:?} is not a valid number") })
+                v.parse().map_err(|_| ConfigError {
+                    line,
+                    msg: format!("{k}: {v:?} is not a valid number"),
+                })
             }
             match k {
                 "port" => c.port = num(k, v, line)?,
@@ -134,12 +147,16 @@ impl Config {
                 }
                 "motd" => c.motd = string()?,
                 "record" => c.record = string()?,
+                "database" => c.database = string()?,
                 "exe_sha256" => {
                     let s = string()?;
                     c.exe_sha256 = if s.is_empty() {
                         None
                     } else {
-                        Some(parse_hex32(&s).ok_or_else(|| err("exe_sha256: expected 64 hex digits".into()))?)
+                        Some(
+                            parse_hex32(&s)
+                                .ok_or_else(|| err("exe_sha256: expected 64 hex digits".into()))?,
+                        )
                     };
                 }
                 "clock_start" => {
@@ -159,7 +176,9 @@ impl Config {
                     c.ambient = match v {
                         "true" => true,
                         "false" => false,
-                        _ => return Err(err(format!("ambient: expected true or false, got {v:?}"))),
+                        _ => {
+                            return Err(err(format!("ambient: expected true or false, got {v:?}")))
+                        }
                     }
                 }
                 _ => return Err(err(format!("unknown key {k:?}"))),
@@ -189,6 +208,7 @@ mod tests {
             seconds_per_minute = 0.5
             weather = 12345
             ambient = true
+            database = "postgres://revived@127.0.0.1/revived"
             "#,
         )
         .unwrap();
@@ -197,8 +217,17 @@ mod tests {
         assert_eq!(c.password, "p#w \"x\"");
         assert_eq!(c.max_players, 4);
         assert_eq!(c.exe_sha256.unwrap()[0], 0xba);
-        assert_eq!((c.clock_start, c.seconds_per_minute, c.weather), (90, 0.5, 12345));
+        assert_eq!(
+            (c.clock_start, c.seconds_per_minute, c.weather),
+            (90, 0.5, 12345)
+        );
         assert!(c.ambient);
+        assert_eq!(c.database, "postgres://revived@127.0.0.1/revived");
+        assert_eq!(
+            Config::parse("").unwrap().database,
+            "",
+            "accounts are off by default"
+        );
         assert!(Config::parse("ambient = yes").is_err());
     }
 

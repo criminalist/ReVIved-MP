@@ -87,6 +87,11 @@ impl Player {
     pub fn is_banned(&self, now: DateTime<Utc>) -> bool {
         self.banned && self.banned_until.is_none_or(|until| until > now)
     }
+
+    /// [`Player::is_banned`] at the current time, for callers that don't depend on chrono.
+    pub fn is_banned_now(&self) -> bool {
+        self.is_banned(Utc::now())
+    }
 }
 
 impl<'r> FromRow<'r, PgRow> for Player {

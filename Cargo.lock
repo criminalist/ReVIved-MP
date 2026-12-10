@@ -932,7 +932,7 @@ dependencies = [
 
 [[package]]
 name = "revived"
-version = "0.0.76"
+version = "0.0.77"
 dependencies = [
  "revived-net",
  "revived-proto",
@@ -944,14 +944,14 @@ dependencies = [
 
 [[package]]
 name = "revived-bot"
-version = "0.0.76"
+version = "0.0.77"
 dependencies = [
  "revived-net",
 ]
 
 [[package]]
 name = "revived-db"
-version = "0.0.76"
+version = "0.0.77"
 dependencies = [
  "argon2",
  "chrono",
@@ -968,22 +968,23 @@ dependencies = [
 
 [[package]]
 name = "revived-net"
-version = "0.0.76"
+version = "0.0.77"
 dependencies = [
  "revived-proto",
 ]
 
 [[package]]
 name = "revived-proto"
-version = "0.0.76"
+version = "0.0.77"
 dependencies = [
  "sha2",
 ]
 
 [[package]]
 name = "revived-server"
-version = "0.0.76"
+version = "0.0.77"
 dependencies = [
+ "revived-db",
  "revived-net",
 ]
 

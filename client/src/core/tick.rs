@@ -150,6 +150,7 @@ mod tests {
             .send(FromNet::Joined {
                 player_id: 1,
                 players: vec![(1, "me".into())],
+                spawn: None,
             })
             .unwrap();
         (t, to_tick, from_tick)

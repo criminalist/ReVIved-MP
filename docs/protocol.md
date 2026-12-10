@@ -9,7 +9,7 @@ as this file. Client and server refuse a different `PROTO`.
 revived-server): once the server is at least that version it refuses older clients with WrongVersion and
 a "please update" text, instead of a silent `PROTO` mismatch. A `PROTO` bump is only for a change the
 floor can't cover, and needs a human's OK (CLAUDE.md). Floors so far: 0.0.33 (Outfit), 0.0.35 (shooter id in
-Shot and Hit), 0.0.47 (vehicle colours, B102; Ambient message and events, B99), 0.0.50 (aim direction, B117), 0.0.54 (AmbientKill with `how` and the ped activity slots, A109/A110), 0.0.57 (WorldWeather, A113), 0.0.61 (VehicleStatus, A114), 0.0.62 (VehicleStatus health scale fixed, area hosting, A118), 0.0.63 (vehicle presets, AmbientCombat, Wanted, A114/A116). A floor only protects a new server from old clients: run the
+Shot and Hit), 0.0.47 (vehicle colours, B102; Ambient message and events, B99), 0.0.50 (aim direction, B117), 0.0.54 (AmbientKill with `how` and the ped activity slots, A109/A110), 0.0.57 (WorldWeather, A113), 0.0.61 (VehicleStatus, A114), 0.0.62 (VehicleStatus health scale fixed, area hosting, A118), 0.0.63 (vehicle presets, AmbientCombat, Wanted, A114/A116), 0.0.77 (accounts: Auth/AuthNeeded/AuthResult, Welcome spawn, B125). A floor only protects a new server from old clients: run the
 server from the same release as the clients.
 
 ## Packet
@@ -42,7 +42,7 @@ duplicates and delivers events in `rseq` order. Any message kind can carry a rel
 |---|---|---|---|
 | 1 | Hello | c→s | name (u8 len + utf8, ≤ 24), password hash (32 bytes, SHA-256 of session password + server salt from Challenge), revived version (u16 ×3), title exe SHA-256 (32 bytes) |
 | 2 | Challenge | s→c | salt (16 bytes), the first reply to a Hello without a valid hash |
-| 3 | Welcome | s→c | player id u8, tick rate u8 (20), server time u64 µs, players already in (id + name) |
+| 3 | Welcome | s→c | player id u8, tick rate u8 (20), server time u64 µs, players already in (id + name), spawn: has_spawn u8 (0/1) + when 1, f64×3 world metres (the account's saved place; 0.0.77+, B125) |
 | 4 | Refuse | s→c | reason u8 (1 = wrong build, 2 = wrong version, 3 = password, 4 = full, 5 = name taken) + text |
 | 5 | State | c→s | client time u64 µs, PlayerState |
 | 6 | Snapshot | s→c | server time u64 µs, count u8, count × (id u8, age ms u16, PlayerState) |
@@ -51,6 +51,9 @@ duplicates and delivers events in `rseq` order. Any message kind can carry a rel
 | 9 | Bye | both | reason u8 |
 | 10 | Pong | s→c | t0 u64 (echoed), t1 u64 (server time at reply). Client takes t3 on receipt: rtt = t3 − t0, offset = t1 − (t0 + t3)/2; the lowest-rtt of the last 8 samples wins |
 | 11 | Ambient | both | time u64 µs (sender's clock), count u8 (≤ 12), count × AmbientEntity (60 bytes). c→s only from the ambient host; s→c the host's entities near the receiver (B99) |
+| 12 | AuthNeeded | s→c | text str ≤ 200: this server uses accounts; the client shows the login window (0.0.77+, B125) |
+| 13 | Auth | c→s | username str ≤ 24, password str ≤ 128, register u8 (0 = log in, 1 = create the account) (0.0.77+, B125) |
+| 14 | AuthResult | s→c | ok u8 (0/1), text str ≤ 200: the answer to Auth. On ok the next Hello joins under the account (0.0.77+, B125) |
 
 ### Events (reliable part)
 | type | name | body |
@@ -194,8 +197,17 @@ Packets before Welcome have `session` 0, `seq`/`ack` 0 and no reliable part.
    Hello gets a Challenge with a fresh salt (a zero-hash Hello gets the same salt again, in case the
    Challenge was lost); a Hello with `SHA-256(password ‖ salt)` is let in; any other non-zero hash
    gets Refuse 3.
+3b. **Accounts (0.0.77+, B125, only when the server has a database):** after the password step a
+   Hello from an address that has not logged in gets AuthNeeded instead of Welcome. The client
+   shows the login window and sends Auth (login, or register with F2); the server answers
+   AuthResult. On ok the client sends Hello at once and joins under the account's display name
+   (names need not be unique then). Auth/AuthResult are unreliable, so a client resends an
+   unanswered Auth every second, and the server repeats an ok answer for an address already in.
+   One account has one session: a second login replaces the first (Leave, then the new join).
 4. Welcome starts the session: its header carries the session id, and both ends start a fresh
    `Connection` (seq 0, no acks). Player ids are 1..255, lowest free; id 0 is the server (motd chat).
+   With accounts, Welcome also carries the place the account last left from (spawn), which the
+   client applies once to the local player.
 5. A Hello from an address already in: if the server has heard nothing from it since Welcome, the
    Welcome was lost and is sent again on the same session. Otherwise (the client restarted, or a
    late copy arrived) the server starts a **new session id** for the same player id; a joined client
@@ -209,6 +221,11 @@ Packets before Welcome have `session` 0, `seq`/`ack` 0 and no reliable part.
   ignored.
 - Ping is answered at once with Pong. A player silent for 10 s is dropped with Leave; so is one
   that sends Bye. On shutdown (stdin line `quit`) the server sends Bye reason 1 to everyone.
+- **Accounts and saved positions (B125, only with a database):** logins (Argon2 hashing included) are
+  checked by a worker thread, never on the relay loop. A player's newest State position is saved when
+  they leave, every 10 s while joined, and at shutdown; the next join spawns there. The database is
+  `database = "postgres://..."` in the server config or `REVIVED_DATABASE_URL`; without it the server
+  behaves as before (no login window, no saved position).
 - Names are unique (case ignored): NameTaken otherwise. **Except (B106, 0.0.48):** a Hello under a joined
   player's name, from that player's IP (any port), whose old self has been silent for 1 s or more, replaces it
   (Leave for the old id, then a normal join, checked before Full). That's a client restarted after a crash or a

@@ -16,6 +16,8 @@ pub const MAX_RELIABLE_IN_FLIGHT: usize = 8;
 pub const MAX_NAME: usize = 24;
 pub const MAX_CHAT: usize = 200;
 pub const MAX_REFUSE_TEXT: usize = 200;
+/// Most bytes of a password in [`Message::Auth`]; the server's database checks the real limits.
+pub const MAX_AUTH_PASSWORD: usize = 128;
 
 /// `flags` bit 0: the packet carries a reliable part.
 pub const FLAG_RELIABLE: u8 = 1;
@@ -62,23 +64,74 @@ pub struct SnapshotEntry {
 /// The unreliable body of a packet; one per packet.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Message {
-    Hello { name: String, password_hash: [u8; 32], version: [u16; 3], exe_sha256: [u8; 32] },
-    Challenge { salt: [u8; 16] },
-    Welcome { player_id: u8, tick_rate: u8, server_time_us: u64, players: Vec<(u8, String)> },
-    Refuse { reason: RefuseReason, text: String },
-    State { client_time_us: u64, state: PlayerState },
-    Snapshot { server_time_us: u64, players: Vec<SnapshotEntry> },
+    Hello {
+        name: String,
+        password_hash: [u8; 32],
+        version: [u16; 3],
+        exe_sha256: [u8; 32],
+    },
+    Challenge {
+        salt: [u8; 16],
+    },
+    Welcome {
+        player_id: u8,
+        tick_rate: u8,
+        server_time_us: u64,
+        players: Vec<(u8, String)>,
+        /// B125: where the player stood when they last left this server (accounts on), so the
+        /// client can put them back there. `None` = no saved place, keep the game's own spawn.
+        spawn: Option<[f64; 3]>,
+    },
+    Refuse {
+        reason: RefuseReason,
+        text: String,
+    },
+    State {
+        client_time_us: u64,
+        state: PlayerState,
+    },
+    Snapshot {
+        server_time_us: u64,
+        players: Vec<SnapshotEntry>,
+    },
     /// Clock sync request: `t0` = client send time.
-    Ping { t0: u64 },
+    Ping {
+        t0: u64,
+    },
     /// Clock sync reply: `t0` echoed, `t1` = server time when it answered.
-    Pong { t0: u64, t1: u64 },
+    Pong {
+        t0: u64,
+        t1: u64,
+    },
     /// No body: a packet that only carries reliable events and acks.
     Events,
-    Bye { reason: u8 },
+    Bye {
+        reason: u8,
+    },
     /// B99/A80, both ways: the ambient host's vehicles and peds (c→s, only from the host), or the ones
     /// near the receiver (s→c). At most [`MAX_AMBIENT_PER_MSG`] per message; `time_us` is the sender's
     /// clock. An entity missing from the reports for a while is gone (docs/protocol.md).
-    Ambient { time_us: u64, entities: Vec<AmbientEntity> },
+    Ambient {
+        time_us: u64,
+        entities: Vec<AmbientEntity>,
+    },
+    /// B125, s→c: this server uses accounts; the join goes on only after [`Message::Auth`].
+    /// The player sees the text in the login window.
+    AuthNeeded {
+        text: String,
+    },
+    /// B125, c→s: log in to an account, or register one (`register`). The server answers
+    /// [`Message::AuthResult`]; on success the next Hello joins under the account.
+    Auth {
+        username: String,
+        password: String,
+        register: bool,
+    },
+    /// B125, s→c: the answer to [`Message::Auth`]. `ok` = the account is in; a Hello now joins.
+    AuthResult {
+        ok: bool,
+        text: String,
+    },
 }
 
 impl Message {
@@ -95,19 +148,33 @@ impl Message {
             Message::Bye { .. } => 9,
             Message::Pong { .. } => 10,
             Message::Ambient { .. } => 11,
+            Message::AuthNeeded { .. } => 12,
+            Message::Auth { .. } => 13,
+            Message::AuthResult { .. } => 14,
         }
     }
 
     fn encode(&self, w: &mut Writer) {
         match self {
-            Message::Hello { name, password_hash, version, exe_sha256 } => {
+            Message::Hello {
+                name,
+                password_hash,
+                version,
+                exe_sha256,
+            } => {
                 w.str(name, MAX_NAME);
                 w.bytes(password_hash);
                 version.iter().for_each(|v| w.u16(*v));
                 w.bytes(exe_sha256);
             }
             Message::Challenge { salt } => w.bytes(salt),
-            Message::Welcome { player_id, tick_rate, server_time_us, players } => {
+            Message::Welcome {
+                player_id,
+                tick_rate,
+                server_time_us,
+                players,
+                spawn,
+            } => {
                 w.u8(*player_id);
                 w.u8(*tick_rate);
                 w.u64(*server_time_us);
@@ -116,16 +183,27 @@ impl Message {
                     w.u8(*id);
                     w.str(name, MAX_NAME);
                 }
+                // B125: 1 + three f64 for a saved place, one 0 byte without.
+                w.u8(u8::from(spawn.is_some()));
+                if let Some(p) = spawn {
+                    w.f64s(p);
+                }
             }
             Message::Refuse { reason, text } => {
                 w.u8(*reason as u8);
                 w.str(text, MAX_REFUSE_TEXT);
             }
-            Message::State { client_time_us, state } => {
+            Message::State {
+                client_time_us,
+                state,
+            } => {
                 w.u64(*client_time_us);
                 state.encode(w);
             }
-            Message::Snapshot { server_time_us, players } => {
+            Message::Snapshot {
+                server_time_us,
+                players,
+            } => {
                 w.u64(*server_time_us);
                 w.u8(players.len() as u8);
                 for e in players {
@@ -147,6 +225,20 @@ impl Message {
                 w.u8(n as u8);
                 entities[..n].iter().for_each(|e| e.encode(w));
             }
+            Message::AuthNeeded { text } => w.str(text, MAX_REFUSE_TEXT),
+            Message::Auth {
+                username,
+                password,
+                register,
+            } => {
+                w.str(username, MAX_NAME);
+                w.str(password, MAX_AUTH_PASSWORD);
+                w.u8(u8::from(*register));
+            }
+            Message::AuthResult { ok, text } => {
+                w.u8(u8::from(*ok));
+                w.str(text, MAX_REFUSE_TEXT);
+            }
         }
     }
 
@@ -162,32 +254,83 @@ impl Message {
             3 => {
                 let (player_id, tick_rate, server_time_us) = (r.u8()?, r.u8()?, r.u64()?);
                 let n = r.u8()?;
-                let players = (0..n).map(|_| Ok((r.u8()?, r.str(MAX_NAME)?))).collect::<Result<_>>()?;
-                Message::Welcome { player_id, tick_rate, server_time_us, players }
+                let players = (0..n)
+                    .map(|_| Ok((r.u8()?, r.str(MAX_NAME)?)))
+                    .collect::<Result<_>>()?;
+                // B125: 1 = a saved place follows. A non-finite one is refused here, so the game
+                // never gets a NaN destination.
+                let spawn = if r.u8()? != 0 {
+                    let p = [r.f64()?, r.f64()?, r.f64()?];
+                    if !p.iter().all(|c| c.is_finite()) {
+                        return Err(Error::BadValue("spawn"));
+                    }
+                    Some(p)
+                } else {
+                    None
+                };
+                Message::Welcome {
+                    player_id,
+                    tick_rate,
+                    server_time_us,
+                    players,
+                    spawn,
+                }
             }
-            4 => Message::Refuse { reason: RefuseReason::from_u8(r.u8()?)?, text: r.str(MAX_REFUSE_TEXT)? },
-            5 => Message::State { client_time_us: r.u64()?, state: PlayerState::decode(r)? },
+            4 => Message::Refuse {
+                reason: RefuseReason::from_u8(r.u8()?)?,
+                text: r.str(MAX_REFUSE_TEXT)?,
+            },
+            5 => Message::State {
+                client_time_us: r.u64()?,
+                state: PlayerState::decode(r)?,
+            },
             6 => {
                 let server_time_us = r.u64()?;
                 let n = r.u8()?;
                 let players = (0..n)
-                    .map(|_| Ok(SnapshotEntry { id: r.u8()?, age_ms: r.u16()?, state: PlayerState::decode(r)? }))
+                    .map(|_| {
+                        Ok(SnapshotEntry {
+                            id: r.u8()?,
+                            age_ms: r.u16()?,
+                            state: PlayerState::decode(r)?,
+                        })
+                    })
                     .collect::<Result<_>>()?;
-                Message::Snapshot { server_time_us, players }
+                Message::Snapshot {
+                    server_time_us,
+                    players,
+                }
             }
             7 => Message::Ping { t0: r.u64()? },
             8 => Message::Events,
             9 => Message::Bye { reason: r.u8()? },
-            10 => Message::Pong { t0: r.u64()?, t1: r.u64()? },
+            10 => Message::Pong {
+                t0: r.u64()?,
+                t1: r.u64()?,
+            },
             11 => {
                 let time_us = r.u64()?;
                 let n = r.u8()? as usize;
                 if n > MAX_AMBIENT_PER_MSG {
                     return Err(Error::BadValue("ambient count"));
                 }
-                let entities = (0..n).map(|_| AmbientEntity::decode(r)).collect::<Result<_>>()?;
+                let entities = (0..n)
+                    .map(|_| AmbientEntity::decode(r))
+                    .collect::<Result<_>>()?;
                 Message::Ambient { time_us, entities }
             }
+            12 => Message::AuthNeeded {
+                text: r.str(MAX_REFUSE_TEXT)?,
+            },
+            13 => Message::Auth {
+                username: r.str(MAX_NAME)?,
+                password: r.str(MAX_AUTH_PASSWORD)?,
+                register: r.u8()? != 0,
+            },
+            14 => Message::AuthResult {
+                ok: r.u8()? != 0,
+                text: r.str(MAX_REFUSE_TEXT)?,
+            },
             k => return Err(Error::UnknownKind(k)),
         })
     }
@@ -209,32 +352,66 @@ pub mod combat_flags {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
-    Join { id: u8, name: String },
-    Leave { id: u8 },
-    Chat { id: u8, text: String },
-    EnterVehicle { seat: u8 },
+    Join {
+        id: u8,
+        name: String,
+    },
+    Leave {
+        id: u8,
+    },
+    Chat {
+        id: u8,
+        text: String,
+    },
+    EnterVehicle {
+        seat: u8,
+    },
     ExitVehicle,
     /// A shot fired (B98/A78). `id` is the shooter: clients send 0, the server fills in the sender's id
     /// and relays it to players in range. `dir` is a unit vector, `weapon` the weapon hash.
-    Shot { id: u8, origin: [f64; 3], dir: [f32; 3], weapon: u32 },
+    Shot {
+        id: u8,
+        origin: [f64; 3],
+        dir: [f32; 3],
+        weapon: u32,
+    },
     /// The shooter's client saw its shot hurt `target` (B98/A79, shooter-authoritative for v1). `id` is
     /// the shooter, filled by the server; the server delivers it to `target` only.
-    Hit { id: u8, target: u8, damage: u16 },
+    Hit {
+        id: u8,
+        target: u8,
+        damage: u16,
+    },
     /// `blend` 0..1 towards the new weather.
-    Weather { hash: u32, blend: f32 },
+    Weather {
+        hash: u32,
+        blend: f32,
+    },
     /// Minutes since midnight, 0..1440.
-    Clock { minutes: u16 },
+    Clock {
+        minutes: u16,
+    },
     /// A player's outfit (A77): clothing items `[hash, variant]`, at most [`MAX_OUTFIT`]. The server
     /// fills `id` with the sender's id and relays it.
-    Outfit { id: u8, items: Vec<[u32; 2]> },
+    Outfit {
+        id: u8,
+        items: Vec<[u32; 2]>,
+    },
     /// B99, c→s: this client can be the ambient host (`on`), or no longer (`off`, e.g. switched off).
-    AmbientOffer { on: bool },
+    AmbientOffer {
+        on: bool,
+    },
     /// B99, s→c: player `id` is now the ambient host; 0 = nobody (ambient sync off on the server, or no
     /// player offered). Sent to everyone on a change and to a new player on join.
-    AmbientHost { id: u8 },
+    AmbientHost {
+        id: u8,
+    },
     /// B111, both ways: the outfit of the ambient host's ped `key` (items as in [`Event::Outfit`]). c→s only
     /// from the host, once per ped; s→c to everyone else, and to joiners for the peds the server still holds.
-    AmbientOutfit { key: u16, items: Vec<[u32; 2]> },
+    AmbientOutfit {
+        key: u16,
+        items: Vec<[u32; 2]>,
+    },
     /// A110, both ways: a player's copy of the ambient host's ped `key` died on their screen. c→s from
     /// anyone but the host; s→c to the host only, whose game kills its ped (and then reports it dead to all).
     /// A114, both ways: the state of a vehicle's parts, sent when it changes. `key` 0: the car the sender
@@ -242,33 +419,67 @@ pub enum Event {
     /// `key` (c→s from the host only, relayed with `id` 0). Bits: doors fully open, doors broken off, tyres
     /// burst, windows gone (door/wheel/window index = bit number).
     /// `body` and `engine`: health as 0..250 (the title's 0..1000 divided by 4); 250 = undamaged.
-    VehicleStatus { id: u8, key: u16, doors_open: u8, doors_broken: u8, tyres: u8, windows: u8, body: u8, engine: u8 },
+    VehicleStatus {
+        id: u8,
+        key: u16,
+        doors_open: u8,
+        doors_broken: u8,
+        tyres: u8,
+        windows: u8,
+        body: u8,
+        engine: u8,
+    },
     /// A116, c→s from an ambient host, relayed to the players who follow it: what its ped `key` does with a
     /// gun. `weapon`: the weapon in its hand (0 = none); `target`: the player id it has as its target (0 = not
     /// a player); `flags`: see [`combat_flags`]; `shots`: a counter of shots fired (wraps), the receiver plays
     /// the difference. Sent when any of it changes and every few seconds while the ped is armed.
-    AmbientCombat { key: u16, weapon: u32, target: u8, flags: u8, shots: u8 },
+    AmbientCombat {
+        key: u16,
+        weapon: u32,
+        target: u8,
+        flags: u8,
+        shots: u8,
+    },
     /// A116, both ways: a player's wanted level (0..6) as their own game has it. c→s when it changes and every
     /// 10 s while above 0 (`id` ignored); the server fills `id` and relays it to everyone else, so the host of
     /// their area can turn its police on that player's body.
-    Wanted { id: u8, level: u8 },
+    Wanted {
+        id: u8,
+        level: u8,
+    },
     /// A114, both ways: the parts fitted to a vehicle (the title's "installed items": paint, wheels, body
     /// parts, variant pieces), as item hashes, at most [`MAX_LOOK`]. `key` 0: the car the sender sits in (the
     /// server fills `id` and relays it); `key` != 0: an ambient host's vehicle `key` (from a host only,
     /// relayed with `id` 0 to the players following it, and kept for players who start following later).
-    VehicleLook { id: u8, key: u16, items: Vec<u32> },
+    VehicleLook {
+        id: u8,
+        key: u16,
+        items: Vec<u32>,
+    },
     /// A113, both ways: the weather as the title holds it (the two weather types it blends and how far,
     /// 0..1). c→s from every client every few seconds; the server relays the weather authority's (the
     /// ambient host, else the lowest player id) to the others and gives the last one to joiners.
-    WorldWeather { prev: u32, next: u32, blend: f32 },
+    WorldWeather {
+        prev: u32,
+        next: u32,
+        blend: f32,
+    },
     /// `how`: 1 = died, 2 = went down (knocked out / incapacitated), so the host knocks its ped out instead.
-    AmbientKill { key: u16, how: u8 },
+    AmbientKill {
+        key: u16,
+        how: u8,
+    },
     /// A123 (0.0.69), both ways: an object of the world changed state on the sender's game: `state` bit 0 =
     /// broken (a smashed display case, glass), bit 1 = fully looted (its valuables taken). The object is named
     /// by its model hash and where it stands; every other player finds its own object of that model at that
     /// place and gives it the same state. c→s `id` ignored; the server fills it and relays to everyone else,
     /// and keeps the states for players who join later.
-    WorldObject { id: u8, model: u32, pos: [f32; 3], state: u8 },
+    WorldObject {
+        id: u8,
+        model: u32,
+        pos: [f32; 3],
+        state: u8,
+    },
 }
 
 /// Most outfit items an [`Event::Outfit`] carries.
@@ -335,7 +546,12 @@ impl Event {
             }
             Event::EnterVehicle { seat } => w.u8(*seat),
             Event::ExitVehicle => {}
-            Event::Shot { id, origin, dir, weapon } => {
+            Event::Shot {
+                id,
+                origin,
+                dir,
+                weapon,
+            } => {
                 w.u8(*id);
                 w.f64s(origin);
                 w.f32s(dir);
@@ -368,7 +584,16 @@ impl Event {
                 w.u32(*next);
                 w.f32(*blend);
             }
-            Event::VehicleStatus { id, key, doors_open, doors_broken, tyres, windows, body, engine } => {
+            Event::VehicleStatus {
+                id,
+                key,
+                doors_open,
+                doors_broken,
+                tyres,
+                windows,
+                body,
+                engine,
+            } => {
                 w.u8(*id);
                 w.u16(*key);
                 w.u8(*doors_open);
@@ -378,7 +603,13 @@ impl Event {
                 w.u8(*body);
                 w.u8(*engine);
             }
-            Event::AmbientCombat { key, weapon, target, flags, shots } => {
+            Event::AmbientCombat {
+                key,
+                weapon,
+                target,
+                flags,
+                shots,
+            } => {
                 w.u16(*key);
                 w.u32(*weapon);
                 w.u8(*target);
@@ -389,7 +620,12 @@ impl Event {
                 w.u8(*id);
                 w.u8(*level);
             }
-            Event::WorldObject { id, model, pos, state } => {
+            Event::WorldObject {
+                id,
+                model,
+                pos,
+                state,
+            } => {
                 w.u8(*id);
                 w.u32(*model);
                 w.f32s(pos);
@@ -411,24 +647,73 @@ impl Event {
 
     pub fn decode(r: &mut Reader) -> Result<Self> {
         Ok(match r.u8()? {
-            1 => Event::Join { id: r.u8()?, name: r.str(MAX_NAME)? },
+            1 => Event::Join {
+                id: r.u8()?,
+                name: r.str(MAX_NAME)?,
+            },
             2 => Event::Leave { id: r.u8()? },
-            3 => Event::Chat { id: r.u8()?, text: r.str(MAX_CHAT)? },
+            3 => Event::Chat {
+                id: r.u8()?,
+                text: r.str(MAX_CHAT)?,
+            },
             4 => Event::EnterVehicle { seat: r.u8()? },
             5 => Event::ExitVehicle,
-            6 => Event::Shot { id: r.u8()?, origin: r.f64s()?, dir: r.f32s()?, weapon: r.u32()? },
-            7 => Event::Hit { id: r.u8()?, target: r.u8()?, damage: r.u16()? },
-            8 => Event::Weather { hash: r.u32()?, blend: r.f32()? },
+            6 => Event::Shot {
+                id: r.u8()?,
+                origin: r.f64s()?,
+                dir: r.f32s()?,
+                weapon: r.u32()?,
+            },
+            7 => Event::Hit {
+                id: r.u8()?,
+                target: r.u8()?,
+                damage: r.u16()?,
+            },
+            8 => Event::Weather {
+                hash: r.u32()?,
+                blend: r.f32()?,
+            },
             9 => Event::Clock { minutes: r.u16()? },
-            10 => Event::Outfit { id: r.u8()?, items: decode_items(r)? },
+            10 => Event::Outfit {
+                id: r.u8()?,
+                items: decode_items(r)?,
+            },
             11 => Event::AmbientOffer { on: r.u8()? != 0 },
             12 => Event::AmbientHost { id: r.u8()? },
-            13 => Event::AmbientOutfit { key: r.u16()?, items: decode_items(r)? },
-            14 => Event::AmbientKill { key: r.u16()?, how: r.u8()? },
-            15 => Event::WorldWeather { prev: r.u32()?, next: r.u32()?, blend: r.f32()? },
-            16 => Event::VehicleStatus { id: r.u8()?, key: r.u16()?, doors_open: r.u8()?, doors_broken: r.u8()?, tyres: r.u8()?, windows: r.u8()?, body: r.u8()?, engine: r.u8()? },
-            17 => Event::AmbientCombat { key: r.u16()?, weapon: r.u32()?, target: r.u8()?, flags: r.u8()?, shots: r.u8()? },
-            18 => Event::Wanted { id: r.u8()?, level: r.u8()? },
+            13 => Event::AmbientOutfit {
+                key: r.u16()?,
+                items: decode_items(r)?,
+            },
+            14 => Event::AmbientKill {
+                key: r.u16()?,
+                how: r.u8()?,
+            },
+            15 => Event::WorldWeather {
+                prev: r.u32()?,
+                next: r.u32()?,
+                blend: r.f32()?,
+            },
+            16 => Event::VehicleStatus {
+                id: r.u8()?,
+                key: r.u16()?,
+                doors_open: r.u8()?,
+                doors_broken: r.u8()?,
+                tyres: r.u8()?,
+                windows: r.u8()?,
+                body: r.u8()?,
+                engine: r.u8()?,
+            },
+            17 => Event::AmbientCombat {
+                key: r.u16()?,
+                weapon: r.u32()?,
+                target: r.u8()?,
+                flags: r.u8()?,
+                shots: r.u8()?,
+            },
+            18 => Event::Wanted {
+                id: r.u8()?,
+                level: r.u8()?,
+            },
             19 => {
                 let (id, key) = (r.u8()?, r.u16()?);
                 let n = (r.u8()? as usize).min(MAX_LOOK);
@@ -438,7 +723,12 @@ impl Event {
                 }
                 Event::VehicleLook { id, key, items }
             }
-            20 => Event::WorldObject { id: r.u8()?, model: r.u32()?, pos: r.f32s()?, state: r.u8()? },
+            20 => Event::WorldObject {
+                id: r.u8()?,
+                model: r.u32()?,
+                pos: r.f32s()?,
+                state: r.u8()?,
+            },
             t => return Err(Error::UnknownEvent(t)),
         })
     }
@@ -466,11 +756,17 @@ impl Packet {
         if self.events.len() > MAX_RELIABLE_IN_FLIGHT {
             return Err(Error::BadValue("too many reliable events"));
         }
-        let mut w = Writer { buf: Vec::with_capacity(256) };
+        let mut w = Writer {
+            buf: Vec::with_capacity(256),
+        };
         w.u32(MAGIC);
         w.u16(PROTO);
         w.u8(self.msg.kind());
-        w.u8(if self.events.is_empty() { 0 } else { FLAG_RELIABLE });
+        w.u8(if self.events.is_empty() {
+            0
+        } else {
+            FLAG_RELIABLE
+        });
         w.u32(self.header.session);
         w.u16(self.header.seq);
         w.u16(self.header.ack);
@@ -516,7 +812,12 @@ impl Packet {
         }
         let kind = r.u8()?;
         let flags = r.u8()?;
-        let header = Header { session: r.u32()?, seq: r.u16()?, ack: r.u16()?, ack_bits: r.u32()? };
+        let header = Header {
+            session: r.u32()?,
+            seq: r.u16()?,
+            ack: r.u16()?,
+            ack_bits: r.u32()?,
+        };
         let mut events = Vec::new();
         if flags & FLAG_RELIABLE != 0 {
             let n = r.u8()? as usize;
@@ -538,7 +839,11 @@ impl Packet {
         if r.remaining() != 0 {
             return Err(Error::Trailing(r.remaining()));
         }
-        Ok(Packet { header, events, msg })
+        Ok(Packet {
+            header,
+            events,
+            msg,
+        })
     }
 }
 
@@ -555,40 +860,102 @@ mod tests {
             ..Default::default()
         };
         s.set(flags::FIRING, true);
-        s.set_vehicle(Some(VehicleState { model: 9, rot: [0.0, 0.0, 0.7, 0.7], colours: Some([12, 0, 111, 156]), ..Default::default() }));
+        s.set_vehicle(Some(VehicleState {
+            model: 9,
+            rot: [0.0, 0.0, 0.7, 0.7],
+            colours: Some([12, 0, 111, 156]),
+            ..Default::default()
+        }));
         s
     }
 
     fn all_messages() -> Vec<Message> {
         vec![
-            Message::Hello { name: "snotyep".into(), password_hash: [7; 32], version: [0, 1, 3], exe_sha256: [9; 32] },
+            Message::Hello {
+                name: "snotyep".into(),
+                password_hash: [7; 32],
+                version: [0, 1, 3],
+                exe_sha256: [9; 32],
+            },
             Message::Challenge { salt: [3; 16] },
-            Message::Welcome { player_id: 2, tick_rate: 20, server_time_us: 123_456_789, players: vec![(1, "bot".into())] },
-            Message::Refuse { reason: RefuseReason::WrongBuild, text: "exe hash differs".into() },
-            Message::State { client_time_us: 42, state: vehicle_state(1) },
+            Message::Welcome {
+                player_id: 2,
+                tick_rate: 20,
+                server_time_us: 123_456_789,
+                players: vec![(1, "bot".into())],
+                spawn: Some([-1234.5, 678.25, 31.0]),
+            },
+            Message::Refuse {
+                reason: RefuseReason::WrongBuild,
+                text: "exe hash differs".into(),
+            },
+            Message::State {
+                client_time_us: 42,
+                state: vehicle_state(1),
+            },
             Message::Snapshot {
                 server_time_us: 99,
-                players: (0..8).map(|i| SnapshotEntry { id: i, age_ms: 30, state: vehicle_state(i) }).collect(),
+                players: (0..8)
+                    .map(|i| SnapshotEntry {
+                        id: i,
+                        age_ms: 30,
+                        state: vehicle_state(i),
+                    })
+                    .collect(),
             },
             Message::Ping { t0: 1 },
             Message::Pong { t0: 1, t1: 2 },
             Message::Events,
             Message::Bye { reason: 0 },
-            Message::Ambient { time_us: 5, entities: (0..12).map(ambient).collect() },
+            Message::Ambient {
+                time_us: 5,
+                entities: (0..12).map(ambient).collect(),
+            },
+            Message::AuthNeeded {
+                text: "log in or register".into(),
+            },
+            Message::Auth {
+                username: "choccy".into(),
+                password: "hunter2".into(),
+                register: true,
+            },
+            Message::AuthResult {
+                ok: true,
+                text: "welcome back".into(),
+            },
         ]
     }
 
     fn ambient(i: u16) -> crate::AmbientEntity {
-        crate::AmbientEntity { key: i, model: 7, pos: [i as f64, 2.0, 3.0], rot: [0.0, 0.0, 0.0, 1.0], ..Default::default() }
+        crate::AmbientEntity {
+            key: i,
+            model: 7,
+            pos: [i as f64, 2.0, 3.0],
+            rot: [0.0, 0.0, 0.0, 1.0],
+            ..Default::default()
+        }
     }
 
     #[test]
     fn ambient_message_holds_twelve_and_refuses_more() {
-        let p = Packet { header: Header::default(), events: vec![], msg: Message::Ambient { time_us: 1, entities: (0..12).map(ambient).collect() } };
+        let p = Packet {
+            header: Header::default(),
+            events: vec![],
+            msg: Message::Ambient {
+                time_us: 1,
+                entities: (0..12).map(ambient).collect(),
+            },
+        };
         let bytes = p.encode().unwrap();
         assert_eq!(bytes.len(), HEADER_LEN + 9 + 12 * crate::AMBIENT_ENTITY_LEN);
         // More than 12 given: the encoder sends the first 12.
-        let more = Packet { msg: Message::Ambient { time_us: 1, entities: (0..20).map(ambient).collect() }, ..p.clone() };
+        let more = Packet {
+            msg: Message::Ambient {
+                time_us: 1,
+                entities: (0..20).map(ambient).collect(),
+            },
+            ..p.clone()
+        };
         assert_eq!(Packet::decode(&more.encode().unwrap()).unwrap(), p);
         // A count over 12 on the wire is refused.
         let mut bad = bytes.clone();
@@ -598,23 +965,78 @@ mod tests {
 
     fn all_events() -> Vec<Event> {
         vec![
-            Event::Join { id: 1, name: "bot".into() },
+            Event::Join {
+                id: 1,
+                name: "bot".into(),
+            },
             Event::Leave { id: 1 },
-            Event::Chat { id: 1, text: "hi 👋".into() },
-            Event::Outfit { id: 3, items: vec![[0xdead_beef, 2], [7, 0]] },
-            Event::AmbientOutfit { key: 0xBEEF, items: vec![[1, 2], [3, 4], [5, 6]] },
-            Event::AmbientKill { key: 0xBEEF, how: 2 },
-            Event::WorldWeather { prev: 0xAAAA_0001, next: 0xBBBB_0002, blend: 0.25 },
-            Event::VehicleStatus { id: 3, key: 0x1234, doors_open: 0b101, doors_broken: 1, tyres: 2, windows: 0x80, body: 200, engine: 250 },
-            Event::AmbientCombat { key: 0x0102, weapon: 0x7F02_43FE, target: 3, flags: 0b101, shots: 250 },
+            Event::Chat {
+                id: 1,
+                text: "hi 👋".into(),
+            },
+            Event::Outfit {
+                id: 3,
+                items: vec![[0xdead_beef, 2], [7, 0]],
+            },
+            Event::AmbientOutfit {
+                key: 0xBEEF,
+                items: vec![[1, 2], [3, 4], [5, 6]],
+            },
+            Event::AmbientKill {
+                key: 0xBEEF,
+                how: 2,
+            },
+            Event::WorldWeather {
+                prev: 0xAAAA_0001,
+                next: 0xBBBB_0002,
+                blend: 0.25,
+            },
+            Event::VehicleStatus {
+                id: 3,
+                key: 0x1234,
+                doors_open: 0b101,
+                doors_broken: 1,
+                tyres: 2,
+                windows: 0x80,
+                body: 200,
+                engine: 250,
+            },
+            Event::AmbientCombat {
+                key: 0x0102,
+                weapon: 0x7F02_43FE,
+                target: 3,
+                flags: 0b101,
+                shots: 250,
+            },
             Event::Wanted { id: 2, level: 3 },
-            Event::WorldObject { id: 2, model: 0x9614_E598, pos: [-920.5, -1043.0, 7.5], state: 3 },
-            Event::VehicleLook { id: 0, key: 0x0018, items: vec![0xAABB_CCDD, 1, 2, 3] },
+            Event::WorldObject {
+                id: 2,
+                model: 0x9614_E598,
+                pos: [-920.5, -1043.0, 7.5],
+                state: 3,
+            },
+            Event::VehicleLook {
+                id: 0,
+                key: 0x0018,
+                items: vec![0xAABB_CCDD, 1, 2, 3],
+            },
             Event::EnterVehicle { seat: 0 },
             Event::ExitVehicle,
-            Event::Shot { id: 4, origin: [1.0, 2.0, 3.0], dir: [0.0, 1.0, 0.0], weapon: 77 },
-            Event::Hit { id: 4, target: 2, damage: 25 },
-            Event::Weather { hash: 0xABCD, blend: 0.5 },
+            Event::Shot {
+                id: 4,
+                origin: [1.0, 2.0, 3.0],
+                dir: [0.0, 1.0, 0.0],
+                weapon: 77,
+            },
+            Event::Hit {
+                id: 4,
+                target: 2,
+                damage: 25,
+            },
+            Event::Weather {
+                hash: 0xABCD,
+                blend: 0.5,
+            },
             Event::Clock { minutes: 720 },
             Event::AmbientOffer { on: true },
             Event::AmbientHost { id: 3 },
@@ -625,7 +1047,12 @@ mod tests {
     fn every_message_round_trips() {
         for (i, msg) in all_messages().into_iter().enumerate() {
             let p = Packet {
-                header: Header { session: 0xC0FFEE, seq: i as u16, ack: 65535, ack_bits: 0xF0F0_0001 },
+                header: Header {
+                    session: 0xC0FFEE,
+                    seq: i as u16,
+                    ack: 65535,
+                    ack_bits: 0xF0F0_0001,
+                },
                 events: vec![],
                 msg,
             };
@@ -635,29 +1062,80 @@ mod tests {
     }
 
     #[test]
+    fn welcome_spawn_is_optional_and_never_non_finite() {
+        let welcome = |spawn| Message::Welcome {
+            player_id: 1,
+            tick_rate: 20,
+            server_time_us: 7,
+            players: vec![],
+            spawn,
+        };
+        let p = Packet {
+            header: Header::default(),
+            events: vec![],
+            msg: welcome(None),
+        };
+        assert_eq!(Packet::decode(&p.encode().unwrap()).unwrap(), p);
+        let with = Packet {
+            msg: welcome(Some([1.5, -2.0, 3.25])),
+            ..p.clone()
+        };
+        assert_eq!(with.encode().unwrap().len(), p.encode().unwrap().len() + 24);
+        assert_eq!(Packet::decode(&with.encode().unwrap()).unwrap(), with);
+        // A NaN place (a buggy sender) is refused, not handed to the game.
+        let mut bytes = with.encode().unwrap();
+        let n = bytes.len();
+        bytes[n - 24..n - 16].copy_from_slice(&f64::NAN.to_le_bytes());
+        assert_eq!(Packet::decode(&bytes), Err(Error::BadValue("spawn")));
+    }
+
+    #[test]
     fn events_ride_with_any_message() {
         let evs = all_events();
         let p = Packet {
             header: Header::default(),
-            events: evs[..8].iter().cloned().enumerate().map(|(i, e)| (1000 + i as u16, e)).collect(),
-            msg: Message::State { client_time_us: 5, state: PlayerState::default() },
+            events: evs[..8]
+                .iter()
+                .cloned()
+                .enumerate()
+                .map(|(i, e)| (1000 + i as u16, e))
+                .collect(),
+            msg: Message::State {
+                client_time_us: 5,
+                state: PlayerState::default(),
+            },
         };
         assert_eq!(Packet::decode(&p.encode().unwrap()).unwrap(), p);
-        let p2 = Packet { events: vec![(7, evs[8].clone())], msg: Message::Events, ..p };
+        let p2 = Packet {
+            events: vec![(7, evs[8].clone())],
+            msg: Message::Events,
+            ..p
+        };
         assert_eq!(Packet::decode(&p2.encode().unwrap()).unwrap(), p2);
     }
 
     #[test]
     fn full_snapshot_fits_in_one_packet() {
         let snap = all_messages().remove(5);
-        let p = Packet { header: Header::default(), events: vec![], msg: snap };
+        let p = Packet {
+            header: Header::default(),
+            events: vec![],
+            msg: snap,
+        };
         let n = p.encode().unwrap().len();
-        assert_eq!(n, 1117, "docs/protocol.md quotes this size (8 cars with colours)");
+        assert_eq!(
+            n, 1117,
+            "docs/protocol.md quotes this size (8 cars with colours)"
+        );
     }
 
     #[test]
     fn rejects_garbage() {
-        let p = Packet { header: Header::default(), events: vec![], msg: Message::Ping { t0: 1 } };
+        let p = Packet {
+            header: Header::default(),
+            events: vec![],
+            msg: Message::Ping { t0: 1 },
+        };
         let good = p.encode().unwrap();
         assert_eq!(Packet::decode(&good[..good.len() - 1]), Err(Error::Short));
         let mut extra = good.clone();
@@ -681,7 +1159,12 @@ mod tests {
     fn decode_never_panics_on_truncations_and_flips() {
         let p = Packet {
             header: Header::default(),
-            events: all_events().into_iter().take(8).enumerate().map(|(i, e)| (i as u16, e)).collect(),
+            events: all_events()
+                .into_iter()
+                .take(8)
+                .enumerate()
+                .map(|(i, e)| (i as u16, e))
+                .collect(),
             msg: all_messages().remove(4),
         };
         let good = p.encode().unwrap();
@@ -704,7 +1187,12 @@ mod tests {
         let p = Packet {
             header: Header::default(),
             events: vec![],
-            msg: Message::Hello { name, password_hash: [0; 32], version: [0; 3], exe_sha256: [0; 32] },
+            msg: Message::Hello {
+                name,
+                password_hash: [0; 32],
+                version: [0; 3],
+                exe_sha256: [0; 32],
+            },
         };
         match Packet::decode(&p.encode().unwrap()).unwrap().msg {
             Message::Hello { name, .. } => assert_eq!(name, "é".repeat(12)),

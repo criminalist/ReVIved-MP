@@ -40,7 +40,11 @@ impl Cost {
         s.sort_by(|a, b| a.total_cmp(b));
         let n = s.len().max(1);
         let sum: f64 = s.iter().sum();
-        let pct = |p: f64| s.get(((n as f64 * p) as usize).min(n - 1)).copied().unwrap_or(0.0);
+        let pct = |p: f64| {
+            s.get(((n as f64 * p) as usize).min(n - 1))
+                .copied()
+                .unwrap_or(0.0)
+        };
         println!(
             "{:<34} {:>7} calls  avg {:>7.2} us  p99 {:>7.2} us  max {:>8.2} us  = {:>8.1} us per second",
             self.name,
@@ -59,31 +63,68 @@ fn wire(p: &Packet) -> Packet {
 
 fn state(i: usize, t: u64) -> PlayerState {
     let s = t as f64 / 1e6;
-    let mut st = PlayerState { health: 200, pos: [i as f64 * 3.0 + s * 10.0, 5.0, 10.0], ..Default::default() };
-    st.set_vehicle(Some(VehicleState { model: 0x1234_5678, vel: [10.0, 0.0, 0.0], ..Default::default() }));
+    let mut st = PlayerState {
+        health: 200,
+        pos: [i as f64 * 3.0 + s * 10.0, 5.0, 10.0],
+        ..Default::default()
+    };
+    st.set_vehicle(Some(VehicleState {
+        model: 0x1234_5678,
+        vel: [10.0, 0.0, 0.0],
+        ..Default::default()
+    }));
     st
 }
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    let players: usize = args.get(1).and_then(|a| a.parse().ok()).unwrap_or(16).clamp(2, 16);
+    let players: usize = args
+        .get(1)
+        .and_then(|a| a.parse().ok())
+        .unwrap_or(16)
+        .clamp(2, 16);
     let seconds: u64 = args.get(2).and_then(|a| a.parse().ok()).unwrap_or(60);
     let ambient: u16 = args.get(3).and_then(|a| a.parse().ok()).unwrap_or(0);
 
-    let mut server = Server::new(Config { ambient: ambient > 0, ..Config::default() }, V);
+    let mut server = Server::new(
+        Config {
+            ambient: ambient > 0,
+            ..Config::default()
+        },
+        V,
+    );
     let host = players - 1;
     let (mut offered, mut next_ambient, mut ambient_in) = (false, 0u64, 0u64);
     let addr = |i: usize| SocketAddr::from(([127, 0, 0, 1], 40000 + i as u16));
     let mut links: Vec<ClientLink> = (0..players)
-        .map(|i| ClientLink::new(ClientConfig { name: format!("p{i}"), password: String::new(), version: V, exe_sha256: [0; 32] }))
+        .map(|i| {
+            ClientLink::new(ClientConfig {
+                name: format!("p{i}"),
+                password: String::new(),
+                version: V,
+                exe_sha256: [0; 32],
+            })
+        })
         .collect();
     let mut game = MockGame::new();
     let mut session = Session::new();
 
-    let mut c_server = Cost { name: "server: handle + 20 Hz tick", ..Default::default() };
-    let mut c_net = Cost { name: "client net: receive + send (1 pkt)", ..Default::default() };
-    let mut c_on_net = Cost { name: "client: Session::on_net (1 msg)", ..Default::default() };
-    let mut c_tick = Cost { name: "client: Session::tick (60 Hz)", ..Default::default() };
+    let mut c_server = Cost {
+        name: "server: handle + 20 Hz tick",
+        ..Default::default()
+    };
+    let mut c_net = Cost {
+        name: "client net: receive + send (1 pkt)",
+        ..Default::default()
+    };
+    let mut c_on_net = Cost {
+        name: "client: Session::on_net (1 msg)",
+        ..Default::default()
+    };
+    let mut c_tick = Cost {
+        name: "client: Session::tick (60 Hz)",
+        ..Default::default()
+    };
 
     let mut to_server: Vec<(Packet, SocketAddr)> = Vec::new();
     let mut now = 1_000_000u64;
@@ -119,7 +160,11 @@ fn main() {
                 let cars: Vec<AmbientEntity> = (0..ambient)
                     .map(|k| AmbientEntity {
                         key: k,
-                        pos: [centre[0] + (k as f64 * 2.399).cos() * (10.0 + k as f64), centre[1] + (k as f64 * 2.399).sin() * (10.0 + k as f64), 10.0],
+                        pos: [
+                            centre[0] + (k as f64 * 2.399).cos() * (10.0 + k as f64),
+                            centre[1] + (k as f64 * 2.399).sin() * (10.0 + k as f64),
+                            10.0,
+                        ],
                         rot: [0.0, 0.0, 0.0, 1.0],
                         vel: [10.0, 0.0, 0.0],
                         ..Default::default()
@@ -160,17 +205,41 @@ fn main() {
                 }
                 evs
             };
-            let evs = if i == 0 && measuring { c_net.time(step) } else { step() };
+            let evs = if i == 0 && measuring {
+                c_net.time(step)
+            } else {
+                step()
+            };
             if i != 0 {
                 continue;
             }
             for e in evs {
                 let m = match e {
-                    LinkEvent::Joined { player_id, players } => FromNet::Joined { player_id, players },
-                    LinkEvent::Snapshot { server_time_us, players } => {
+                    LinkEvent::Joined {
+                        player_id,
+                        players,
+                        spawn,
+                    } => FromNet::Joined {
+                        player_id,
+                        players,
+                        spawn,
+                    },
+                    LinkEvent::Snapshot {
+                        server_time_us,
+                        players,
+                    } => {
                         snaps += 1;
                         FromNet::Snapshot(
-                            players.into_iter().map(|p| (p.id, server_time_us.saturating_sub(p.age_ms as u64 * 1000), p.state)).collect(),
+                            players
+                                .into_iter()
+                                .map(|p| {
+                                    (
+                                        p.id,
+                                        server_time_us.saturating_sub(p.age_ms as u64 * 1000),
+                                        p.state,
+                                    )
+                                })
+                                .collect(),
                         )
                     }
                     LinkEvent::Event(ev) => {
@@ -179,9 +248,15 @@ fn main() {
                         }
                         FromNet::Event(ev)
                     }
-                    LinkEvent::Ambient { server_time_us, entities } => {
+                    LinkEvent::Ambient {
+                        server_time_us,
+                        entities,
+                    } => {
                         ambient_in += entities.len() as u64;
-                        FromNet::Ambient { server_time_us, entities }
+                        FromNet::Ambient {
+                            server_time_us,
+                            entities,
+                        }
                     }
                     _ => continue,
                 };
@@ -192,7 +267,10 @@ fn main() {
                 }
             }
             if let Some(b) = links[0].clock().best() {
-                session.on_net(FromNet::Clock { offset_us: b.offset_us, rtt_us: b.rtt_us });
+                session.on_net(FromNet::Clock {
+                    offset_us: b.offset_us,
+                    rtt_us: b.rtt_us,
+                });
             }
         }
         // Client 0's frame.
@@ -220,5 +298,9 @@ fn main() {
     for c in [&mut c_server, &mut c_net, &mut c_on_net, &mut c_tick] {
         c.report(secs);
     }
-    assert_eq!(session.views.len(), players - 1, "client 0 should draw every other player");
+    assert_eq!(
+        session.views.len(),
+        players - 1,
+        "client 0 should draw every other player"
+    );
 }

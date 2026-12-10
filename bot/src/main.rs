@@ -122,7 +122,11 @@ impl BadLink {
             self.dropped += 1;
             return None;
         }
-        let j = if self.jitter_us > 0 { ((self.next() * 2.0 - 1.0) * self.jitter_us as f64) as i64 } else { 0 };
+        let j = if self.jitter_us > 0 {
+            ((self.next() * 2.0 - 1.0) * self.jitter_us as f64) as i64
+        } else {
+            0
+        };
         Some(now_us + (self.latency_us as i64 + j).max(0) as u64)
     }
 }
@@ -146,7 +150,11 @@ impl Held {
 }
 
 fn xyz(s: &str) -> Result<[f64; 3], String> {
-    let v: Vec<f64> = s.split(',').map(|x| x.trim().parse::<f64>()).collect::<Result<_, _>>().map_err(|_| format!("{s:?}: expected X,Y,Z"))?;
+    let v: Vec<f64> = s
+        .split(',')
+        .map(|x| x.trim().parse::<f64>())
+        .collect::<Result<_, _>>()
+        .map_err(|_| format!("{s:?}: expected X,Y,Z"))?;
     v.try_into().map_err(|_| format!("{s:?}: expected X,Y,Z"))
 }
 
@@ -166,10 +174,20 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
     let (mut ambient_models, mut ambient_swap_every) = (Vec::new(), None);
     let mut ambient_paths = Vec::new();
     let mut shape = Shape::Bot;
-    let mut bad = BadLink { latency_us: 0, jitter_us: 0, loss: 0.0, rng: 1, dropped: 0 };
+    let mut bad = BadLink {
+        latency_us: 0,
+        jitter_us: 0,
+        loss: 0.0,
+        rng: 1,
+        dropped: 0,
+    };
     let ms = |f: &str, v: &str| -> Result<u64, String> {
-        let x: f64 = v.parse().map_err(|_| format!("{f}: {v:?} is not a number"))?;
-        if x < 0.0 { return Err(format!("{f}: must be >= 0")); }
+        let x: f64 = v
+            .parse()
+            .map_err(|_| format!("{f}: {v:?} is not a number"))?;
+        if x < 0.0 {
+            return Err(format!("{f}: must be >= 0"));
+        }
         Ok((x * 1000.0) as u64)
     };
     let mut i = 0;
@@ -178,7 +196,10 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
         if flag == "-h" || flag == "--help" {
             return Err(USAGE.into());
         }
-        let v = argv.get(i + 1).ok_or(format!("{flag} needs a value\n{USAGE}"))?.clone();
+        let v = argv
+            .get(i + 1)
+            .ok_or(format!("{flag} needs a value\n{USAGE}"))?
+            .clone();
         match flag {
             "--server" => server = v,
             "--name" => name = v,
@@ -186,67 +207,163 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
             "--path" => path_file = Some(v),
             "--circle" => circle = xyz(&v)?,
             "--offset" => offset = xyz(&v)?,
-            "--exe-sha256" => exe = parse_hex32(&v).ok_or("--exe-sha256: expected 64 hex digits")?,
-            "--seconds" => seconds = v.parse().map_err(|_| format!("--seconds: {v:?} is not a number"))?,
+            "--exe-sha256" => {
+                exe = parse_hex32(&v).ok_or("--exe-sha256: expected 64 hex digits")?
+            }
+            "--seconds" => {
+                seconds = v
+                    .parse()
+                    .map_err(|_| format!("--seconds: {v:?} is not a number"))?
+            }
             "--chat" => chat = Some(v),
             "--latency-ms" => bad.latency_us = ms(flag, &v)?,
             "--jitter-ms" => bad.jitter_us = ms(flag, &v)?,
             "--loss" => {
-                bad.loss = v.parse().map_err(|_| format!("--loss: {v:?} is not a number"))?;
+                bad.loss = v
+                    .parse()
+                    .map_err(|_| format!("--loss: {v:?} is not a number"))?;
                 if !(0.0..=1.0).contains(&bad.loss) {
                     return Err("--loss: expected a fraction from 0 to 1".into());
                 }
             }
-            "--weapon" => weapon = u32::from_str_radix(v.trim_start_matches("0x"), 16).map_err(|_| format!("--weapon: {v:?} is not hex"))?,
-            "--shoot-every" => shoot_every = Some(v.parse::<f64>().map_err(|_| format!("--shoot-every: {v:?} is not a number"))?.max(0.1)),
+            "--weapon" => {
+                weapon = u32::from_str_radix(v.trim_start_matches("0x"), 16)
+                    .map_err(|_| format!("--weapon: {v:?} is not hex"))?
+            }
+            "--shoot-every" => {
+                shoot_every = Some(
+                    v.parse::<f64>()
+                        .map_err(|_| format!("--shoot-every: {v:?} is not a number"))?
+                        .max(0.1),
+                )
+            }
             "--shoot-at" => shoot_at = Some(v),
             "--hit-target" => hit_target = Some(v),
-            "--hit-every" => hit_every = v.parse::<f64>().map_err(|_| format!("--hit-every: {v:?} is not a number"))?.max(0.05),
-            "--hit-damage" => hit_damage = v.parse().map_err(|_| format!("--hit-damage: {v:?} is not 0-65535"))?,
+            "--hit-every" => {
+                hit_every = v
+                    .parse::<f64>()
+                    .map_err(|_| format!("--hit-every: {v:?} is not a number"))?
+                    .max(0.05)
+            }
+            "--hit-damage" => {
+                hit_damage = v
+                    .parse()
+                    .map_err(|_| format!("--hit-damage: {v:?} is not 0-65535"))?
+            }
             "--vehicle-colours" => colours = Some(parse_colours(&v)?),
-            "--ambient-host" => ambient_host = v.parse().map_err(|_| format!("--ambient-host: {v:?} is not a count"))?,
+            "--ambient-host" => {
+                ambient_host = v
+                    .parse()
+                    .map_err(|_| format!("--ambient-host: {v:?} is not a count"))?
+            }
             "--ambient-models" => {
                 for m in v.split(',').filter(|x| !x.trim().is_empty()) {
-                    ambient_models.push(u32::from_str_radix(m.trim().trim_start_matches("0x"), 16).map_err(|_| format!("--ambient-models: {m:?} is not hex"))?);
+                    ambient_models.push(
+                        u32::from_str_radix(m.trim().trim_start_matches("0x"), 16)
+                            .map_err(|_| format!("--ambient-models: {m:?} is not hex"))?,
+                    );
                 }
             }
             "--ambient-paths" => ambient_paths = load_paths(std::path::Path::new(&v))?,
             "--ambient-swap-every" => {
-                ambient_swap_every = Some(v.parse::<f64>().map_err(|_| format!("--ambient-swap-every: {v:?} is not a number"))?.max(0.2))
+                ambient_swap_every = Some(
+                    v.parse::<f64>()
+                        .map_err(|_| format!("--ambient-swap-every: {v:?} is not a number"))?
+                        .max(0.2),
+                )
             }
             "--outfit" => {
                 for item in v.split(',').filter(|x| !x.trim().is_empty()) {
-                    let (h, var) = item.trim().split_once(':').ok_or(format!("--outfit: {item:?} is not HASH:VARIANT"))?;
-                    let h = u32::from_str_radix(h.trim_start_matches("0x"), 16).map_err(|_| format!("--outfit: {h:?} is not hex"))?;
-                    let var = var.parse::<u32>().map_err(|_| format!("--outfit: {var:?} is not a number"))?;
+                    let (h, var) = item
+                        .trim()
+                        .split_once(':')
+                        .ok_or(format!("--outfit: {item:?} is not HASH:VARIANT"))?;
+                    let h = u32::from_str_radix(h.trim_start_matches("0x"), 16)
+                        .map_err(|_| format!("--outfit: {h:?} is not hex"))?;
+                    let var = var
+                        .parse::<u32>()
+                        .map_err(|_| format!("--outfit: {var:?} is not a number"))?;
                     outfit.push([h, var]);
                 }
             }
-            "--speed" => speed = v.parse().map_err(|_| format!("--speed: {v:?} is not a number"))?,
-            "--vehicle" => veh = Some(u32::from_str_radix(v.trim_start_matches("0x"), 16).map_err(|_| format!("--vehicle: {v:?} is not hex"))?),
+            "--speed" => {
+                speed = v
+                    .parse()
+                    .map_err(|_| format!("--speed: {v:?} is not a number"))?
+            }
+            "--vehicle" => {
+                veh = Some(
+                    u32::from_str_radix(v.trim_start_matches("0x"), 16)
+                        .map_err(|_| format!("--vehicle: {v:?} is not hex"))?,
+                )
+            }
             "--vehicle-shape" => {
                 shape = match v.as_str() {
                     "client" => Shape::Client,
                     "client-0.0.34" => Shape::Client034,
                     "bot" => Shape::Bot,
-                    _ => return Err(format!("--vehicle-shape: expected bot, client or client-0.0.34, got {v:?}")),
+                    _ => {
+                        return Err(format!(
+                            "--vehicle-shape: expected bot, client or client-0.0.34, got {v:?}"
+                        ))
+                    }
                 }
             }
-            "--drive-from" => drive_from = v.parse().map_err(|_| format!("--drive-from: {v:?} is not a number"))?,
-            "--drive-to" => drive_to = v.parse().map_err(|_| format!("--drive-to: {v:?} is not a number"))?,
-            "--model" => model = u32::from_str_radix(v.trim_start_matches("0x"), 16).map_err(|_| format!("--model: {v:?} is not hex"))?,
-            "--vanish-at" => vanish_at = Some(v.parse::<f64>().map_err(|_| format!("--vanish-at: {v:?} is not a number"))?.max(0.0)),
-            "--return-after" => return_after = Some(v.parse::<f64>().map_err(|_| format!("--return-after: {v:?} is not a number"))?.max(0.0)),
-            "--die-at" => die_at = Some(v.parse::<f64>().map_err(|_| format!("--die-at: {v:?} is not a number"))?),
-            "--respawn-after" => {
-                respawn_after = Some(v.parse::<f64>().map_err(|_| format!("--respawn-after: {v:?} is not a number"))?)
+            "--drive-from" => {
+                drive_from = v
+                    .parse()
+                    .map_err(|_| format!("--drive-from: {v:?} is not a number"))?
             }
-            "--seed" => bad.rng = v.parse::<u64>().map_err(|_| format!("--seed: {v:?} is not a whole number"))?.max(1),
+            "--drive-to" => {
+                drive_to = v
+                    .parse()
+                    .map_err(|_| format!("--drive-to: {v:?} is not a number"))?
+            }
+            "--model" => {
+                model = u32::from_str_radix(v.trim_start_matches("0x"), 16)
+                    .map_err(|_| format!("--model: {v:?} is not hex"))?
+            }
+            "--vanish-at" => {
+                vanish_at = Some(
+                    v.parse::<f64>()
+                        .map_err(|_| format!("--vanish-at: {v:?} is not a number"))?
+                        .max(0.0),
+                )
+            }
+            "--return-after" => {
+                return_after = Some(
+                    v.parse::<f64>()
+                        .map_err(|_| format!("--return-after: {v:?} is not a number"))?
+                        .max(0.0),
+                )
+            }
+            "--die-at" => {
+                die_at = Some(
+                    v.parse::<f64>()
+                        .map_err(|_| format!("--die-at: {v:?} is not a number"))?,
+                )
+            }
+            "--respawn-after" => {
+                respawn_after = Some(
+                    v.parse::<f64>()
+                        .map_err(|_| format!("--respawn-after: {v:?} is not a number"))?,
+                )
+            }
+            "--seed" => {
+                bad.rng = v
+                    .parse::<u64>()
+                    .map_err(|_| format!("--seed: {v:?} is not a whole number"))?
+                    .max(1)
+            }
             _ => return Err(format!("unknown argument {flag:?}\n{USAGE}")),
         }
         i += 2;
     }
-    let server = server.to_socket_addrs().map_err(|e| format!("--server {server}: {e}"))?.next().ok_or("--server: no address")?;
+    let server = server
+        .to_socket_addrs()
+        .map_err(|e| format!("--server {server}: {e}"))?
+        .next()
+        .ok_or("--server: no address")?;
     let mut path = match path_file {
         Some(f) => {
             let text = std::fs::read_to_string(&f).map_err(|e| format!("can't read {f}: {e}"))?;
@@ -255,7 +372,33 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
         None => Path::circle(circle, if veh.is_some() { 25.0 } else { 10.0 }, speed),
     };
     path.offset(offset);
-    Ok(Args { server, name, password, path, exe, seconds, chat, bad, die_at, vanish_at, return_after, respawn_after, model, vehicle: veh.map(|m| (m, drive_from, drive_to)), shape, outfit, weapon, shoot_every, shoot_at, hit: hit_target.map(|t| (t, hit_every, hit_damage)), colours, ambient_host, ambient_models, ambient_swap_every, ambient_paths })
+    Ok(Args {
+        server,
+        name,
+        password,
+        path,
+        exe,
+        seconds,
+        chat,
+        bad,
+        die_at,
+        vanish_at,
+        return_after,
+        respawn_after,
+        model,
+        vehicle: veh.map(|m| (m, drive_from, drive_to)),
+        shape,
+        outfit,
+        weapon,
+        shoot_every,
+        shoot_at,
+        hit: hit_target.map(|t| (t, hit_every, hit_damage)),
+        colours,
+        ambient_host,
+        ambient_models,
+        ambient_swap_every,
+        ambient_paths,
+    })
 }
 
 /// B113: every readable path file directly in `dir`, by file name. Errors if there is none.
@@ -268,7 +411,9 @@ fn load_paths(dir: &std::path::Path) -> Result<Vec<Path>, String> {
     files.sort();
     let mut out = Vec::new();
     for f in files {
-        let Ok(text) = std::fs::read_to_string(&f) else { continue };
+        let Ok(text) = std::fs::read_to_string(&f) else {
+            continue;
+        };
         match Path::parse(&text) {
             Ok(p) if p.len() >= 2 => out.push(p),
             Ok(_) => {}
@@ -276,13 +421,21 @@ fn load_paths(dir: &std::path::Path) -> Result<Vec<Path>, String> {
         }
     }
     if out.is_empty() {
-        return Err(format!("--ambient-paths {}: no path files with 2+ keyframes", dir.display()));
+        return Err(format!(
+            "--ambient-paths {}: no path files with 2+ keyframes",
+            dir.display()
+        ));
     }
     Ok(out)
 }
 
 /// B113: N cars along `paths` (see `--ambient-paths`), `t` seconds in.
-fn path_traffic(paths: &[Path], n: u16, t: f64, models: &[u32]) -> Vec<revived_net::proto::AmbientEntity> {
+fn path_traffic(
+    paths: &[Path],
+    n: u16,
+    t: f64,
+    models: &[u32],
+) -> Vec<revived_net::proto::AmbientEntity> {
     use revived_net::proto::{ambient_flags, AmbientEntity, AmbientKind};
     if paths.is_empty() {
         return Vec::new();
@@ -295,18 +448,41 @@ fn path_traffic(paths: &[Path], n: u16, t: f64, models: &[u32]) -> Vec<revived_n
                 Some(v) => (v.pos, v.rot, v.vel, v.model),
                 None => {
                     let h = s.heading;
-                    (s.pos, [0.0, 0.0, (h / 2.0).sin(), (h / 2.0).cos()], s.vel, 0)
+                    (
+                        s.pos,
+                        [0.0, 0.0, (h / 2.0).sin(), (h / 2.0).cos()],
+                        s.vel,
+                        0,
+                    )
                 }
             };
-            let model = if model != 0 || models.is_empty() { model } else { models[i as usize % models.len()] };
-            AmbientEntity { key: i, kind: AmbientKind::Vehicle, model, pos, rot, vel, flags: ambient_flags::DRIVEN }
+            let model = if model != 0 || models.is_empty() {
+                model
+            } else {
+                models[i as usize % models.len()]
+            };
+            AmbientEntity {
+                key: i,
+                kind: AmbientKind::Vehicle,
+                model,
+                pos,
+                rot,
+                vel,
+                flags: ambient_flags::DRIVEN,
+            }
         })
         .collect()
 }
 
 /// B99 `--ambient-host N`: N cars on rings 20-140 m around `centre`, driving round at 8-15 m/s. B118: models
 /// cycled by key from `models` (0 if empty); with `swap_every`, key 0 becomes another car every so many seconds.
-fn fake_traffic(centre: [f64; 3], n: u16, t: f64, models: &[u32], swap_every: Option<f64>) -> Vec<revived_net::proto::AmbientEntity> {
+fn fake_traffic(
+    centre: [f64; 3],
+    n: u16,
+    t: f64,
+    models: &[u32],
+    swap_every: Option<f64>,
+) -> Vec<revived_net::proto::AmbientEntity> {
     use revived_net::proto::{ambient_flags, AmbientEntity, AmbientKind};
     (0..n)
         .map(|i| {
@@ -316,7 +492,11 @@ fn fake_traffic(centre: [f64; 3], n: u16, t: f64, models: &[u32], swap_every: Op
                 Some(s) if i == 0 => (t / s).floor() as usize,
                 _ => 0,
             };
-            let model = if models.is_empty() { 0 } else { models[(i as usize + swaps) % models.len()] };
+            let model = if models.is_empty() {
+                0
+            } else {
+                models[(i as usize + swaps) % models.len()]
+            };
             let a = i as f64 * 2.399 + t * speed / r + swaps as f64 * std::f64::consts::PI;
             let (sa, ca) = a.sin_cos();
             let h = (a + std::f64::consts::FRAC_PI_2) as f32;
@@ -337,11 +517,15 @@ fn fake_traffic(centre: [f64; 3], n: u16, t: f64, models: &[u32], swap_every: Op
 fn parse_colours(v: &str) -> Result<[u8; 4], String> {
     let parts: Vec<&str> = v.split(',').map(str::trim).collect();
     if parts.len() != 4 {
-        return Err(format!("--vehicle-colours: {v:?} needs 4 numbers (primary,secondary,pearl,wheel)"));
+        return Err(format!(
+            "--vehicle-colours: {v:?} needs 4 numbers (primary,secondary,pearl,wheel)"
+        ));
     }
     let mut c = [0u8; 4];
     for (out, p) in c.iter_mut().zip(&parts) {
-        *out = p.parse().map_err(|_| format!("--vehicle-colours: {p:?} is not 0..255"))?;
+        *out = p
+            .parse()
+            .map_err(|_| format!("--vehicle-colours: {p:?} is not 0..255"))?;
     }
     Ok(c)
 }
@@ -356,7 +540,13 @@ struct Life {
 }
 
 /// The path's state at `since` s after joining, with `--die-at` / `--respawn-after` applied.
-fn life_state(path: &Path, die_at: Option<f64>, respawn_after: Option<f64>, since: f64, life: &mut Life) -> revived_net::proto::PlayerState {
+fn life_state(
+    path: &Path,
+    die_at: Option<f64>,
+    respawn_after: Option<f64>,
+    since: f64,
+    life: &mut Life,
+) -> revived_net::proto::PlayerState {
     use revived_net::proto::flags;
     let mut s = path.sample(since);
     s.health = 100;
@@ -369,7 +559,10 @@ fn life_state(path: &Path, die_at: Option<f64>, respawn_after: Option<f64>, sinc
         dead.set(flags::DEAD, true);
         if !life.logged_death {
             life.logged_death = true;
-            println!("died at ({:.1}, {:.1}, {:.1})", dead.pos[0], dead.pos[1], dead.pos[2]);
+            println!(
+                "died at ({:.1}, {:.1}, {:.1})",
+                dead.pos[0], dead.pos[1], dead.pos[2]
+            );
         }
         return dead;
     }
@@ -377,7 +570,10 @@ fn life_state(path: &Path, die_at: Option<f64>, respawn_after: Option<f64>, sinc
         s.pos[0] += 8.0;
         if !life.logged_respawn {
             life.logged_respawn = true;
-            println!("respawned at ({:.1}, {:.1}, {:.1})", s.pos[0], s.pos[1], s.pos[2]);
+            println!(
+                "respawned at ({:.1}, {:.1}, {:.1})",
+                s.pos[0], s.pos[1], s.pos[2]
+            );
         }
     }
     s
@@ -408,7 +604,11 @@ impl VelTrack {
             Some((p, t)) => {
                 let dt = t_us.saturating_sub(t) as f64 / 1e6;
                 if dt > 0.004 {
-                    let d = [(pos[0] - p[0]) / dt, (pos[1] - p[1]) / dt, (pos[2] - p[2]) / dt];
+                    let d = [
+                        (pos[0] - p[0]) / dt,
+                        (pos[1] - p[1]) / dt,
+                        (pos[2] - p[2]) / dt,
+                    ];
                     self.vel = if d.iter().any(|c| c.abs() > 100.0) {
                         [0.0; 3]
                     } else {
@@ -432,7 +632,11 @@ fn client_shaped(state: &mut revived_net::proto::PlayerState, shape: Shape, vel:
         return;
     }
     if let Some(v) = state.vehicle.as_mut() {
-        v.vel = if shape == Shape::Client { vel } else { [0.0; 3] };
+        v.vel = if shape == Shape::Client {
+            vel
+        } else {
+            [0.0; 3]
+        };
         v.angvel = [0.0; 3];
         v.steer = 0.0;
         v.throttle = 0;
@@ -441,7 +645,10 @@ fn client_shaped(state: &mut revived_net::proto::PlayerState, shape: Shape, vel:
 }
 
 fn version() -> [u16; 3] {
-    let v: Vec<u16> = env!("CARGO_PKG_VERSION").split('.').map(|x| x.parse().unwrap_or(0)).collect();
+    let v: Vec<u16> = env!("CARGO_PKG_VERSION")
+        .split('.')
+        .map(|x| x.parse().unwrap_or(0))
+        .collect();
     [v[0], v[1], v[2]]
 }
 
@@ -454,7 +661,11 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let bind = if args.server.is_ipv6() { "[::]:0" } else { "0.0.0.0:0" };
+    let bind = if args.server.is_ipv6() {
+        "[::]:0"
+    } else {
+        "0.0.0.0:0"
+    };
     let mut sock = match Socket::bind(bind) {
         Ok(s) => s,
         Err(e) => {
@@ -526,7 +737,8 @@ fn main() -> ExitCode {
     let (mut next_hit, mut hits_sent, mut hits_taken, mut damage_taken) = (0u64, 0u64, 0u64, 0u64);
     let mut hit_missing_logged = false;
     // B99: ambient host id (0 = nobody), our reports, and what we received.
-    let (mut ambient_host, mut next_ambient, mut ambient_sent, mut ambient_got) = (0u8, 0u64, 0u64, 0u64);
+    let (mut ambient_host, mut next_ambient, mut ambient_sent, mut ambient_got) =
+        (0u8, 0u64, 0u64, 0u64);
     let mut snaps = 0u64;
     // Distinct players heard from, by id -> last time seen (snapshots come in batches of 7).
     let mut seen: std::collections::HashMap<u8, u64> = std::collections::HashMap::new();
@@ -614,12 +826,19 @@ fn main() -> ExitCode {
         let mut stop = None;
         for e in events {
             match e {
-                LinkEvent::Joined { player_id, players } => {
+                LinkEvent::Joined {
+                    player_id,
+                    players,
+                    spawn: _,
+                } => {
                     joined_at = Some(now_us());
                     log(format!("joined as #{player_id}; already in: {players:?}"));
                     roster = players.iter().cloned().collect();
                     if let Some(text) = &args.chat {
-                        link.send_event(Event::Chat { id: 0, text: text.clone() });
+                        link.send_event(Event::Chat {
+                            id: 0,
+                            text: text.clone(),
+                        });
                     }
                     if args.ambient_host > 0 {
                         link.send_event(Event::AmbientOffer { on: true });
@@ -634,26 +853,45 @@ fn main() -> ExitCode {
                     let t = now_us();
                     for p in &players {
                         let dead = p.state.has(revived_net::proto::flags::DEAD);
-                        if dead_seen.insert(p.id, dead).is_none_or(|was| was != dead) && (dead || dead_seen.len() > 0) {
-                            log(format!("peer #{} {} (health {})", p.id, if dead { "is dead" } else { "is alive" }, p.state.health));
+                        if dead_seen.insert(p.id, dead).is_none_or(|was| was != dead)
+                            && (dead || dead_seen.len() > 0)
+                        {
+                            log(format!(
+                                "peer #{} {} (health {})",
+                                p.id,
+                                if dead { "is dead" } else { "is alive" },
+                                p.state.health
+                            ));
                         }
                         let now = (p.state.weapon, p.state.flags);
                         for line in peer_changes(p.id, gear_seen.insert(p.id, now), now) {
                             log(line);
                         }
                         seen.insert(p.id, t);
-                        peer_pos.insert(p.id, p.state.vehicle.as_ref().map_or(p.state.pos, |v| v.pos));
+                        peer_pos.insert(
+                            p.id,
+                            p.state.vehicle.as_ref().map_or(p.state.pos, |v| v.pos),
+                        );
                         worst_age_ms = worst_age_ms.max(p.age_ms);
                     }
                 }
                 LinkEvent::Event(Event::AmbientHost { id }) => {
                     ambient_host = id;
-                    log(format!("ambient host is #{id}{}", if Some(id) == link.player_id() { " (us)" } else { "" }));
+                    log(format!(
+                        "ambient host is #{id}{}",
+                        if Some(id) == link.player_id() {
+                            " (us)"
+                        } else {
+                            ""
+                        }
+                    ));
                 }
                 LinkEvent::Event(Event::Hit { id, damage, .. }) => {
                     hits_taken += 1;
                     damage_taken += u64::from(damage);
-                    log(format!("hit by #{id} for {damage} (taken {hits_taken}, damage {damage_taken})"));
+                    log(format!(
+                        "hit by #{id} for {damage} (taken {hits_taken}, damage {damage_taken})"
+                    ));
                 }
                 LinkEvent::Event(ev) => {
                     match &ev {
@@ -669,6 +907,13 @@ fn main() -> ExitCode {
                     log(format!("event: {ev:?}"))
                 }
                 LinkEvent::Ambient { entities, .. } => ambient_got += entities.len() as u64,
+                // B125: the bot has no account window; it can't log in to an accounts server.
+                LinkEvent::AuthNeeded { text } => {
+                    log(format!("server wants an account login ({text}); the bot has none"));
+                }
+                LinkEvent::AuthResult { ok, text } => {
+                    log(format!("account answer: ok={ok} {text}"));
+                }
                 LinkEvent::Closed => {
                     log("server closed the session or went silent".into());
                     stop = Some(ExitCode::from(4));
@@ -683,18 +928,35 @@ fn main() -> ExitCode {
             if t >= next_send {
                 next_send = t + SEND_EVERY_US;
                 let since = (t - j) as f64 / 1e6;
-                let mut state = life_state(&args.path, args.die_at, args.respawn_after, since, &mut life);
+                let mut state = life_state(
+                    &args.path,
+                    args.die_at,
+                    args.respawn_after,
+                    since,
+                    &mut life,
+                );
                 state.model = args.model;
                 state.weapon = args.weapon;
                 if let Some(every) = args.shoot_every {
                     let origin = [state.pos[0], state.pos[1], state.pos[2] + 1.4];
                     // B112: at the --shoot-at player's chest (1 m above its position), else along our heading.
-                    let target = args.shoot_at.as_deref().and_then(|n| hit_target(n, &roster, link.player_id())).and_then(|id| peer_pos.get(&id).copied());
+                    let target = args
+                        .shoot_at
+                        .as_deref()
+                        .and_then(|n| hit_target(n, &roster, link.player_id()))
+                        .and_then(|id| peer_pos.get(&id).copied());
                     if args.shoot_at.is_some() && target.is_none() && !shoot_at_missing_logged {
                         shoot_at_missing_logged = true;
-                        log(format!("--shoot-at {:?}: no position for it yet, shooting along the heading", args.shoot_at.as_deref().unwrap_or("")));
+                        log(format!(
+                            "--shoot-at {:?}: no position for it yet, shooting along the heading",
+                            args.shoot_at.as_deref().unwrap_or("")
+                        ));
                     }
-                    let (yaw, pitch, dir) = aim_at(origin, target.map(|p| [p[0], p[1], p[2] + 1.0]), state.heading);
+                    let (yaw, pitch, dir) = aim_at(
+                        origin,
+                        target.map(|p| [p[0], p[1], p[2] + 1.0]),
+                        state.heading,
+                    );
                     let aiming = t + 500_000 >= next_shot || t < aim_until;
                     if aiming {
                         state.set(revived_net::proto::flags::AIMING, true);
@@ -705,7 +967,12 @@ fn main() -> ExitCode {
                         next_shot = t + (every * 1e6) as u64;
                         aim_until = t + 500_000;
                         state.set(revived_net::proto::flags::FIRING, true);
-                        link.send_event(Event::Shot { id: 0, origin, dir, weapon: args.weapon });
+                        link.send_event(Event::Shot {
+                            id: 0,
+                            origin,
+                            dir,
+                            weapon: args.weapon,
+                        });
                         shots += 1;
                     }
                 }
@@ -714,7 +981,11 @@ fn main() -> ExitCode {
                         next_hit = t + (every * 1e6) as u64;
                         match hit_target(target, &roster, link.player_id()) {
                             Some(id) => {
-                                link.send_event(Event::Hit { id: 0, target: id, damage: *damage });
+                                link.send_event(Event::Hit {
+                                    id: 0,
+                                    target: id,
+                                    damage: *damage,
+                                });
                                 hits_sent += 1;
                             }
                             None if !hit_missing_logged => {
@@ -746,13 +1017,28 @@ fn main() -> ExitCode {
                 if let Some(p) = link.send_state(state, t) {
                     xmit!(p);
                 }
-                if args.ambient_host > 0 && ambient_host != 0 && Some(ambient_host) == link.player_id() && t >= next_ambient {
+                if args.ambient_host > 0
+                    && ambient_host != 0
+                    && Some(ambient_host) == link.player_id()
+                    && t >= next_ambient
+                {
                     next_ambient = t + 200_000;
                     let secs = (t - j) as f64 / 1e6;
                     let cars = if args.ambient_paths.is_empty() {
-                        fake_traffic(state.pos, args.ambient_host, secs, &args.ambient_models, args.ambient_swap_every)
+                        fake_traffic(
+                            state.pos,
+                            args.ambient_host,
+                            secs,
+                            &args.ambient_models,
+                            args.ambient_swap_every,
+                        )
                     } else {
-                        path_traffic(&args.ambient_paths, args.ambient_host, secs, &args.ambient_models)
+                        path_traffic(
+                            &args.ambient_paths,
+                            args.ambient_host,
+                            secs,
+                            &args.ambient_models,
+                        )
                     };
                     ambient_sent += cars.len() as u64;
                     for p in link.send_ambient(&cars, t) {
@@ -762,7 +1048,10 @@ fn main() -> ExitCode {
             }
             if !args.outfit.is_empty() && t >= next_outfit {
                 next_outfit = t + 10_000_000;
-                link.send_event(Event::Outfit { id: 0, items: args.outfit.clone() });
+                link.send_event(Event::Outfit {
+                    id: 0,
+                    items: args.outfit.clone(),
+                });
             }
             if t >= next_status {
                 next_status = t + 5_000_000;
@@ -770,7 +1059,11 @@ fn main() -> ExitCode {
                 seen.retain(|_, last| t.saturating_sub(*last) < 1_000_000);
                 let others = seen.len();
                 let age = std::mem::take(&mut worst_age_ms);
-                let rtt = link.clock().best().map(|s| format!("{:.1} ms", s.rtt_us as f64 / 1000.0)).unwrap_or("-".into());
+                let rtt = link
+                    .clock()
+                    .best()
+                    .map(|s| format!("{:.1} ms", s.rtt_us as f64 / 1000.0))
+                    .unwrap_or("-".into());
                 log(format!(
                     "at ({:.1}, {:.1}, {:.1}); {snaps} snapshots, {others} others (last 1 s), worst state age {age} ms, rtt {rtt}, {} packets unacked, {} dropped by --loss, {} shots sent, hits sent {hits_sent} taken {hits_taken} (damage {damage_taken}), ambient host #{ambient_host} sent {ambient_sent} got {ambient_got}",
                     s.pos[0],
@@ -797,10 +1090,17 @@ fn peer_changes(id: u8, prev: Option<(u32, u16)>, now: (u32, u16)) -> Vec<String
     if now.0 != was_weapon {
         out.push(format!("peer #{id} weapon {was_weapon:#x} -> {:#x}", now.0));
     }
-    for (bit, name) in [(flags::AIMING, "aiming"), (flags::CLIMBING, "climbing"), (flags::CROUCHING, "crouching")] {
+    for (bit, name) in [
+        (flags::AIMING, "aiming"),
+        (flags::CLIMBING, "climbing"),
+        (flags::CROUCHING, "crouching"),
+    ] {
         let (was, is) = (was_flags & bit != 0, now.1 & bit != 0);
         if was != is {
-            out.push(format!("peer #{id} {name} {}", if is { "on" } else { "off" }));
+            out.push(format!(
+                "peer #{id} {name} {}",
+                if is { "on" } else { "off" }
+            ));
         }
     }
     out
@@ -826,10 +1126,18 @@ fn aim_at(origin: [f64; 3], target: Option<[f64; 3]>, heading: f32) -> (f32, f32
     (yaw, pitch, [-sy * cp, cy * cp, sp])
 }
 
-fn hit_target(target: &str, roster: &std::collections::HashMap<u8, String>, me: Option<u8>) -> Option<u8> {
+fn hit_target(
+    target: &str,
+    roster: &std::collections::HashMap<u8, String>,
+    me: Option<u8>,
+) -> Option<u8> {
     let id = match target.parse::<u8>() {
         Ok(id) => Some(id),
-        Err(_) => roster.iter().filter(|(_, n)| n.as_str() == target).map(|(&id, _)| id).min(),
+        Err(_) => roster
+            .iter()
+            .filter(|(_, n)| n.as_str() == target)
+            .map(|(&id, _)| id)
+            .min(),
     };
     id.filter(|&id| id != 0 && Some(id) != me)
 }
@@ -840,8 +1148,19 @@ mod tests {
     use revived_net::proto::{PlayerState, VehicleState};
 
     fn driving(vel: [f32; 3]) -> PlayerState {
-        let mut s = PlayerState { pos: [10.0, 0.0, 0.0], vel, ..Default::default() };
-        s.set_vehicle(Some(VehicleState { model: 7, seat: 0, pos: s.pos, rot: [0.0, 0.0, 0.0, 1.0], vel, ..Default::default() }));
+        let mut s = PlayerState {
+            pos: [10.0, 0.0, 0.0],
+            vel,
+            ..Default::default()
+        };
+        s.set_vehicle(Some(VehicleState {
+            model: 7,
+            seat: 0,
+            pos: s.pos,
+            rot: [0.0, 0.0, 0.0, 1.0],
+            vel,
+            ..Default::default()
+        }));
         s
     }
 
@@ -849,45 +1168,93 @@ mod tests {
     fn peer_changes_logs_weapon_and_flag_edges_only() {
         use revived_net::proto::flags;
         assert!(peer_changes(1, None, (0, 0)).is_empty());
-        assert_eq!(peer_changes(1, None, (0x39e0_c0cd, 0)), ["peer #1 weapon 0x0 -> 0x39e0c0cd"]);
+        assert_eq!(
+            peer_changes(1, None, (0x39e0_c0cd, 0)),
+            ["peer #1 weapon 0x0 -> 0x39e0c0cd"]
+        );
         assert_eq!(
             peer_changes(1, Some((0x39e0_c0cd, 0)), (0xd5dc_4865, flags::AIMING)),
-            ["peer #1 weapon 0x39e0c0cd -> 0xd5dc4865", "peer #1 aiming on"]
+            [
+                "peer #1 weapon 0x39e0c0cd -> 0xd5dc4865",
+                "peer #1 aiming on"
+            ]
         );
-        assert!(peer_changes(1, Some((7, flags::AIMING | flags::RAGDOLL)), (7, flags::AIMING)).is_empty());
+        assert!(peer_changes(
+            1,
+            Some((7, flags::AIMING | flags::RAGDOLL)),
+            (7, flags::AIMING)
+        )
+        .is_empty());
         assert_eq!(
-            peer_changes(2, Some((7, flags::AIMING)), (7, flags::CROUCHING | flags::CLIMBING)),
-            ["peer #2 aiming off", "peer #2 climbing on", "peer #2 crouching on"]
+            peer_changes(
+                2,
+                Some((7, flags::AIMING)),
+                (7, flags::CROUCHING | flags::CLIMBING)
+            ),
+            [
+                "peer #2 aiming off",
+                "peer #2 climbing on",
+                "peer #2 crouching on"
+            ]
         );
     }
 
     #[test]
     fn hit_target_takes_an_id_or_a_roster_name_but_never_us() {
-        let roster: std::collections::HashMap<u8, String> = [(2, "alice".to_string()), (3, "bot2".to_string())].into();
+        let roster: std::collections::HashMap<u8, String> =
+            [(2, "alice".to_string()), (3, "bot2".to_string())].into();
         assert_eq!(hit_target("alice", &roster, Some(1)), Some(2));
         assert_eq!(hit_target("3", &roster, Some(1)), Some(3));
-        assert_eq!(hit_target("9", &roster, Some(1)), Some(9), "an id needn't be in the roster");
+        assert_eq!(
+            hit_target("9", &roster, Some(1)),
+            Some(9),
+            "an id needn't be in the roster"
+        );
         assert_eq!(hit_target("nobody", &roster, Some(1)), None);
         assert_eq!(hit_target("1", &roster, Some(1)), None, "not ourselves");
         assert_eq!(hit_target("0", &roster, Some(1)), None);
-        let a = parse_args(&["--hit-target".into(), "alice".into(), "--hit-damage".into(), "40".into()]).unwrap();
+        let a = parse_args(&[
+            "--hit-target".into(),
+            "alice".into(),
+            "--hit-damage".into(),
+            "40".into(),
+        ])
+        .unwrap();
         assert_eq!(a.hit, Some(("alice".to_string(), 1.0, 40)));
     }
 
     #[test]
     fn client_shape_keeps_transform_and_sets_velocity_by_build() {
-        for (shape, want) in [(Shape::Bot, [15.0, 0.0, 0.0]), (Shape::Client, [14.0, 1.0, 0.0]), (Shape::Client034, [0.0; 3])] {
+        for (shape, want) in [
+            (Shape::Bot, [15.0, 0.0, 0.0]),
+            (Shape::Client, [14.0, 1.0, 0.0]),
+            (Shape::Client034, [0.0; 3]),
+        ] {
             let mut s = driving([15.0, 0.0, 0.0]);
             s.vehicle.as_mut().unwrap().angvel = [0.0, 0.0, 0.5];
             let before = s.vehicle.unwrap();
             client_shaped(&mut s, shape, [14.0, 1.0, 0.0]);
             let v = s.vehicle.unwrap();
-            assert_eq!((v.model, v.seat, v.pos, v.rot), (before.model, before.seat, before.pos, before.rot));
+            assert_eq!(
+                (v.model, v.seat, v.pos, v.rot),
+                (before.model, before.seat, before.pos, before.rot)
+            );
             assert_eq!(v.vel, want, "{shape:?}");
-            assert_eq!(v.angvel, if shape == Shape::Bot { [0.0, 0.0, 0.5] } else { [0.0; 3] }, "{shape:?}");
+            assert_eq!(
+                v.angvel,
+                if shape == Shape::Bot {
+                    [0.0, 0.0, 0.5]
+                } else {
+                    [0.0; 3]
+                },
+                "{shape:?}"
+            );
         }
         // On foot nothing changes.
-        let mut foot = PlayerState { vel: [3.0, 0.0, 0.0], ..Default::default() };
+        let mut foot = PlayerState {
+            vel: [3.0, 0.0, 0.0],
+            ..Default::default()
+        };
         client_shaped(&mut foot, Shape::Client, [9.0, 0.0, 0.0]);
         assert_eq!(foot.vel, [3.0, 0.0, 0.0]);
     }
@@ -908,16 +1275,26 @@ mod tests {
         }
         assert!((v[0] - 15.0).abs() < 0.01 && v[1].abs() < 1e-6, "{v:?}");
         // Teleport 500 m in one step.
-        assert_eq!(tr.update([x + 500.0, 5.0, 0.0], 20 * SEND_EVERY_US), [0.0; 3]);
+        assert_eq!(
+            tr.update([x + 500.0, 5.0, 0.0], 20 * SEND_EVERY_US),
+            [0.0; 3]
+        );
         // Same time stamp twice: no division by ~0, the last value stands.
-        assert_eq!(tr.update([x + 501.0, 5.0, 0.0], 20 * SEND_EVERY_US), [0.0; 3]);
+        assert_eq!(
+            tr.update([x + 501.0, 5.0, 0.0], 20 * SEND_EVERY_US),
+            [0.0; 3]
+        );
     }
 
     /// B101: the receiver's InterpBuffer extrapolates a car along `vehicle.vel`. A 0.0.34-shaped car (vel 0)
     /// stands still past the newest snapshot; bot- and 0.0.35-client-shaped ones keep moving.
     #[test]
     fn client_shaped_car_in_extrapolation() {
-        for (shape, moved) in [(Shape::Bot, true), (Shape::Client, true), (Shape::Client034, false)] {
+        for (shape, moved) in [
+            (Shape::Bot, true),
+            (Shape::Client, true),
+            (Shape::Client034, false),
+        ] {
             let mut b = revived_net::InterpBuffer::new();
             let mut s = driving([15.0, 0.0, 0.0]);
             client_shaped(&mut s, shape, [15.0, 0.0, 0.0]);
@@ -932,8 +1309,14 @@ mod tests {
     fn vehicle_shape_flag() {
         let a = |v: &[&str]| parse_args(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
         assert_eq!(a(&[]).unwrap().shape, Shape::Bot);
-        assert_eq!(a(&["--vehicle-shape", "client"]).unwrap().shape, Shape::Client);
-        assert_eq!(a(&["--vehicle-shape", "client-0.0.34"]).unwrap().shape, Shape::Client034);
+        assert_eq!(
+            a(&["--vehicle-shape", "client"]).unwrap().shape,
+            Shape::Client
+        );
+        assert_eq!(
+            a(&["--vehicle-shape", "client-0.0.34"]).unwrap().shape,
+            Shape::Client034
+        );
         assert!(a(&["--vehicle-shape", "real"]).is_err());
     }
 
@@ -941,7 +1324,10 @@ mod tests {
     fn vehicle_colours_flag() {
         let a = |v: &[&str]| parse_args(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
         assert_eq!(a(&[]).unwrap().colours, None);
-        assert_eq!(a(&["--vehicle-colours", "12, 0,111,156"]).unwrap().colours, Some([12, 0, 111, 156]));
+        assert_eq!(
+            a(&["--vehicle-colours", "12, 0,111,156"]).unwrap().colours,
+            Some([12, 0, 111, 156])
+        );
         assert!(a(&["--vehicle-colours", "1,2,3"]).is_err());
         assert!(a(&["--vehicle-colours", "1,2,3,256"]).is_err());
     }
@@ -951,12 +1337,21 @@ mod tests {
         let models = [0xA, 0xB, 0xC];
         let at = |t: f64| fake_traffic([0.0; 3], 4, t, &models, Some(2.0));
         let (a, b) = (at(1.9), at(2.1));
-        assert_eq!(a.iter().map(|e| e.model).collect::<Vec<_>>(), vec![0xA, 0xB, 0xC, 0xA]);
-        assert_eq!((b[0].key, b[0].model), (0, 0xB), "key 0 is now another model");
+        assert_eq!(
+            a.iter().map(|e| e.model).collect::<Vec<_>>(),
+            vec![0xA, 0xB, 0xC, 0xA]
+        );
+        assert_eq!(
+            (b[0].key, b[0].model),
+            (0, 0xB),
+            "key 0 is now another model"
+        );
         let d = ((a[0].pos[0] - b[0].pos[0]).powi(2) + (a[0].pos[1] - b[0].pos[1]).powi(2)).sqrt();
         assert!(d > 30.0, "and somewhere else on its ring: {d}");
         assert_eq!(b[1].model, 0xB, "other keys keep theirs");
-        assert!(fake_traffic([0.0; 3], 2, 5.0, &[], None).iter().all(|e| e.model == 0));
+        assert!(fake_traffic([0.0; 3], 2, 5.0, &[], None)
+            .iter()
+            .all(|e| e.model == 0));
     }
 
     #[test]
@@ -965,26 +1360,48 @@ mod tests {
         let (yaw, pitch, dir) = aim_at([0.0, 0.0, 1.4], Some([-10.0, 0.0, 0.4]), 0.0);
         assert!((yaw - std::f32::consts::FRAC_PI_2).abs() < 1e-5, "{yaw}");
         assert!((pitch - (-1.0f32).atan2(10.0)).abs() < 1e-5);
-        assert!((dir[0] + pitch.cos()).abs() < 1e-5 && dir[1].abs() < 1e-5 && dir[2] < 0.0, "{dir:?}");
+        assert!(
+            (dir[0] + pitch.cos()).abs() < 1e-5 && dir[1].abs() < 1e-5 && dir[2] < 0.0,
+            "{dir:?}"
+        );
         // No target: the old shot (heading, slightly down).
         let (yaw, pitch, dir) = aim_at([0.0; 3], None, 1.0);
         assert_eq!((yaw, pitch), (1.0, -0.1));
         let n = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]).sqrt();
         assert!((n - 1.0).abs() < 1e-5);
-        assert_eq!(aim_at([0.0; 3], Some([0.0, 0.0, 5.0]), 2.0).0, 2.0, "straight above us: keep the heading");
+        assert_eq!(
+            aim_at([0.0; 3], Some([0.0, 0.0, 5.0]), 2.0).0,
+            2.0,
+            "straight above us: keep the heading"
+        );
     }
 
     #[test]
     fn path_traffic_follows_the_files_spread_out() {
-        let road = Path::parse("0 0 0 5 0 0 1234 0 0 0 0 0 1\n10 100 0 5 0 0 1234 0 0 0 0 0 1\n").unwrap();
+        let road =
+            Path::parse("0 0 0 5 0 0 1234 0 0 0 0 0 1\n10 100 0 5 0 0 1234 0 0 0 0 0 1\n").unwrap();
         let walk = Path::parse("0 50 50 5 0 1\n10 50 60 5 0 1\n").unwrap();
         let paths = [road, walk];
         let cars = path_traffic(&paths, 4, 1.0, &[0xAB]);
-        assert_eq!(cars.iter().map(|e| e.key).collect::<Vec<_>>(), vec![0, 1, 2, 3]);
-        assert_eq!((cars[0].pos[0], cars[0].model), (10.0, 1234), "1 s along the road, the file's car");
+        assert_eq!(
+            cars.iter().map(|e| e.key).collect::<Vec<_>>(),
+            vec![0, 1, 2, 3]
+        );
+        assert_eq!(
+            (cars[0].pos[0], cars[0].model),
+            (10.0, 1234),
+            "1 s along the road, the file's car"
+        );
         assert!((cars[0].vel[0] - 10.0).abs() < 1e-4);
-        assert_eq!((cars[1].pos[1], cars[1].model), (51.0, 0xAB), "walk file: --ambient-models");
-        assert_eq!(cars[2].pos[0], 80.0, "second car on the road starts 7 s later");
+        assert_eq!(
+            (cars[1].pos[1], cars[1].model),
+            (51.0, 0xAB),
+            "walk file: --ambient-models"
+        );
+        assert_eq!(
+            cars[2].pos[0], 80.0,
+            "second car on the road starts 7 s later"
+        );
         assert!(path_traffic(&[], 3, 0.0, &[]).is_empty());
     }
 

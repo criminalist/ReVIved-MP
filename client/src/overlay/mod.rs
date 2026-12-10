@@ -11,18 +11,24 @@
 //! This file is the layout: plain math on [`Frame`], tested on any OS.
 
 #[cfg(windows)]
-pub mod win;
-#[cfg(windows)]
 pub mod chat;
+#[cfg(windows)]
+pub mod win;
 
 /// The chat lives in a Windows-only module (GDI window + low-level keyboard hook). Other targets
 /// keep the same tiny API as no-ops so `core/session.rs` and `core/entry.rs` compile unchanged for
 /// the Linux server build (`cargo build --workspace` in `bin/dropin`).
 #[cfg(not(windows))]
 pub mod chat {
-    pub fn start(_name: &str, _log: impl Fn(String) + Send + 'static) {}
+    pub fn start(_name: &str, _chat_on: bool, _log: impl Fn(String) + Send + 'static) {}
     pub fn push_line(_text: &str) {}
     pub fn drain_outgoing() -> Vec<String> {
+        Vec::new()
+    }
+    /// B125 stubs: no window off Windows, so the account flow just stays quiet.
+    pub fn open_login(_text: &str) {}
+    pub fn login_result(_ok: bool, _text: &str) {}
+    pub fn drain_login() -> Vec<(String, String, bool)> {
         Vec::new()
     }
 }
@@ -52,14 +58,29 @@ pub struct Rect {
 pub fn picture(w: f32, h: f32) -> Rect {
     const ASPECT: f32 = 16.0 / 9.0;
     if w <= 0.0 || h <= 0.0 {
-        return Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 };
+        return Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 0.0,
+            h: 0.0,
+        };
     }
     if w / h > ASPECT {
         let pw = h * ASPECT;
-        Rect { x: (w - pw) / 2.0, y: 0.0, w: pw, h }
+        Rect {
+            x: (w - pw) / 2.0,
+            y: 0.0,
+            w: pw,
+            h,
+        }
     } else {
         let ph = w / ASPECT;
-        Rect { x: 0.0, y: (h - ph) / 2.0, w, h: ph }
+        Rect {
+            x: 0.0,
+            y: (h - ph) / 2.0,
+            w,
+            h: ph,
+        }
     }
 }
 
@@ -76,9 +97,20 @@ pub enum Edge {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Item {
     /// A name tag centred on (x, y) in client pixels: `name` over `dist`.
-    Tag { x: f32, y: f32, name: String, dist: String, faded: bool },
+    Tag {
+        x: f32,
+        y: f32,
+        name: String,
+        dist: String,
+        faded: bool,
+    },
     /// A marker at the picture's edge for someone off screen.
-    Arrow { x: f32, y: f32, edge: Edge, label: String },
+    Arrow {
+        x: f32,
+        y: f32,
+        edge: Edge,
+        label: String,
+    },
 }
 
 /// Tags further than this are hidden (too small to matter); arrows still show.
@@ -112,19 +144,32 @@ pub fn layout(frame: &Frame, w: f32, h: f32) -> Vec<Item> {
     for g in &frame.ghosts {
         let dist = dist_text(g.dist);
         let label = format!("{} {dist}", g.name).trim().to_string();
-        let faded = !matches!(g.kind, revived_net::SampleKind::Interpolated | revived_net::SampleKind::Extrapolated);
+        let faded = !matches!(
+            g.kind,
+            revived_net::SampleKind::Interpolated | revived_net::SampleKind::Extrapolated
+        );
         match g.tag.or(g.screen) {
             Some(p) if (0.0..=1.0).contains(&p[0]) && (0.0..=1.0).contains(&p[1]) => {
                 if g.dist <= MAX_TAG_DIST || !g.dist.is_finite() {
                     let (x, y) = to_px(p);
-                    items.push(Item::Tag { x, y, name: g.name.clone(), dist, faded });
+                    items.push(Item::Tag {
+                        x,
+                        y,
+                        name: g.name.clone(),
+                        dist,
+                        faded,
+                    });
                 }
             }
             Some(p) => {
                 // In front but off the picture: on the nearest edge, along the line from the centre.
                 let (cx, cy) = (p[0] - 0.5, p[1] - 0.5);
                 let edge = if cx.abs() * pic.w >= cy.abs() * pic.h {
-                    if cx < 0.0 { Edge::Left } else { Edge::Right }
+                    if cx < 0.0 {
+                        Edge::Left
+                    } else {
+                        Edge::Right
+                    }
                 } else if cy < 0.0 {
                     Edge::Top
                 } else {
@@ -132,12 +177,22 @@ pub fn layout(frame: &Frame, w: f32, h: f32) -> Vec<Item> {
                 };
                 let s = 0.5 / cx.abs().max(cy.abs()).max(1e-6);
                 let (x, y) = to_px([0.5 + cx * s, 0.5 + cy * s]);
-                items.push(Item::Arrow { x: clamp_x(x), y: clamp_y(y), edge, label });
+                items.push(Item::Arrow {
+                    x: clamp_x(x),
+                    y: clamp_y(y),
+                    edge,
+                    label,
+                });
             }
             None => {
                 // Behind the camera: along the bottom, on the side they're on.
                 let x = pic.x + g.side * pic.w;
-                items.push(Item::Arrow { x: clamp_x(x), y: pic.y + pic.h - EDGE_MARGIN, edge: Edge::Bottom, label });
+                items.push(Item::Arrow {
+                    x: clamp_x(x),
+                    y: pic.y + pic.h - EDGE_MARGIN,
+                    edge: Edge::Bottom,
+                    label,
+                });
             }
         }
     }
@@ -165,7 +220,15 @@ mod tests {
 
     #[test]
     fn letterbox() {
-        assert_eq!(picture(1920.0, 1080.0), Rect { x: 0.0, y: 0.0, w: 1920.0, h: 1080.0 });
+        assert_eq!(
+            picture(1920.0, 1080.0),
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                w: 1920.0,
+                h: 1080.0
+            }
+        );
         let wide = picture(2560.0, 1080.0);
         assert_eq!((wide.x, wide.w), (320.0, 1920.0));
         let tall = picture(1920.0, 1200.0);
@@ -186,14 +249,24 @@ mod tests {
         };
         let items = layout(&frame, 1920.0, 1080.0);
         assert_eq!(items.len(), 3, "{items:?}");
-        assert!(matches!(&items[0], Item::Tag { x, y, name, dist, .. } if (*x - 1536.0).abs() < 0.5 && (*y - 583.2).abs() < 0.5 && name == "on" && dist == "9 m"));
-        assert!(matches!(&items[1], Item::Arrow { x, edge: Edge::Left, label, .. } if *x == EDGE_MARGIN && label == "left 17 m"));
-        assert!(matches!(&items[2], Item::Arrow { x, y, edge: Edge::Bottom, .. } if (*x - 1728.0).abs() < 0.5 && *y == 1080.0 - EDGE_MARGIN));
+        assert!(
+            matches!(&items[0], Item::Tag { x, y, name, dist, .. } if (*x - 1536.0).abs() < 0.5 && (*y - 583.2).abs() < 0.5 && name == "on" && dist == "9 m")
+        );
+        assert!(
+            matches!(&items[1], Item::Arrow { x, edge: Edge::Left, label, .. } if *x == EDGE_MARGIN && label == "left 17 m")
+        );
+        assert!(
+            matches!(&items[2], Item::Arrow { x, y, edge: Edge::Bottom, .. } if (*x - 1728.0).abs() < 0.5 && *y == 1080.0 - EDGE_MARGIN)
+        );
     }
 
     #[test]
     fn nothing_outside_the_world() {
-        let frame = Frame { in_world: false, hud: "x".into(), ghosts: vec![ghost("a", Some([0.5, 0.5]), 0.5, 1.0)] };
+        let frame = Frame {
+            in_world: false,
+            hud: "x".into(),
+            ghosts: vec![ghost("a", Some([0.5, 0.5]), 0.5, 1.0)],
+        };
         assert!(layout(&frame, 1920.0, 1080.0).is_empty());
         assert_eq!(dist_text(1234.0), "1.2 km");
     }

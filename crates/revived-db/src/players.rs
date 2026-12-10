@@ -350,6 +350,43 @@ impl<'a> Players<'a> {
         }
     }
 
+    /// Save the place a player left from (B125), so the next join can put them back there.
+    ///
+    /// Rejects a non-finite coordinate (NaN/inf): PostgreSQL stores NaN happily, and the client
+    /// would then get a destination it cannot move to.
+    pub async fn save_position(&self, player_id: i64, pos: [f64; 3]) -> Result<()> {
+        if !pos.iter().all(|c| c.is_finite()) {
+            return Err(Error::invalid("position", "must be finite"));
+        }
+        let result =
+            sqlx::query("update players set last_x = $2, last_y = $3, last_z = $4 where id = $1")
+                .bind(player_id)
+                .bind(pos[0])
+                .bind(pos[1])
+                .bind(pos[2])
+                .execute(&self.db.pool)
+                .await?;
+        if result.rows_affected() == 0 {
+            return Err(Error::PlayerNotFound(player_id));
+        }
+        Ok(())
+    }
+
+    /// The last saved place of an account (B125); `None` if the player never left one.
+    pub async fn position(&self, player_id: i64) -> Result<Option<[f64; 3]>> {
+        let row: Option<(Option<f64>, Option<f64>, Option<f64>)> =
+            sqlx::query_as("select last_x, last_y, last_z from players where id = $1")
+                .bind(player_id)
+                .fetch_optional(&self.db.pool)
+                .await?;
+        match row {
+            None => Err(Error::PlayerNotFound(player_id)),
+            Some((Some(x), Some(y), Some(z))) => Ok(Some([x, y, z])),
+            // NULL (never saved) or a row from before the migration.
+            _ => Ok(None),
+        }
+    }
+
     /// Delete an account and, by cascade, its characters and binding history.
     /// Returns `false` if the id did not exist.
     pub async fn delete(&self, player_id: i64) -> Result<bool> {

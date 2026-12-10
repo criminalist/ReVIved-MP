@@ -11,9 +11,9 @@
 pub mod blips;
 #[cfg(windows)]
 pub mod dedicated;
+pub mod mem;
 #[cfg(windows)]
 pub mod menu;
-pub mod mem;
 pub mod puppet;
 pub mod real;
 pub mod trace;
@@ -33,7 +33,9 @@ pub static LOCAL_MODEL: std::sync::atomic::AtomicU64 = std::sync::atomic::Atomic
 /// bits 0..8 the pitch byte (0 = unknown, else 128 + degrees * 1.4).
 pub static LOCAL_AIM: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 pub fn pitch_byte(pitch_rad: f32) -> u8 {
-    (128.0 + pitch_rad.to_degrees().clamp(-89.0, 89.0) * 1.4).round().clamp(1.0, 255.0) as u8
+    (128.0 + pitch_rad.to_degrees().clamp(-89.0, 89.0) * 1.4)
+        .round()
+        .clamp(1.0, 255.0) as u8
 }
 pub fn pitch_of(byte: u8) -> Option<f32> {
     (byte != 0).then(|| ((byte as f32 - 128.0) / 1.4).to_radians())
@@ -46,13 +48,16 @@ pub static SERVER_CLOCK: std::sync::atomic::AtomicU64 = std::sync::atomic::Atomi
 pub static LOCAL_WEAPON: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// A96 test switch (command file `strict on|off`): the old rule, where any
 /// camera but the gameplay one means "not in the world".
-pub static IN_WORLD_STRICT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub static IN_WORLD_STRICT: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 /// A78/B103: shots the local player fired (origin, direction, weapon), filled by the game, sent as
 /// Event::Shot by the session.
-pub static LOCAL_SHOTS: std::sync::Mutex<Vec<([f64; 3], [f32; 3], u32)>> = std::sync::Mutex::new(Vec::new());
+pub static LOCAL_SHOTS: std::sync::Mutex<Vec<([f64; 3], [f32; 3], u32)>> =
+    std::sync::Mutex::new(Vec::new());
 /// A78/B103: shots other players fired (shooter id, origin, direction, weapon), filled by the
 /// session from Event::Shot, played by the game on the shooter's body.
-pub static REMOTE_SHOTS: std::sync::Mutex<Vec<(u8, [f64; 3], [f32; 3], u32)>> = std::sync::Mutex::new(Vec::new());
+pub static REMOTE_SHOTS: std::sync::Mutex<Vec<(u8, [f64; 3], [f32; 3], u32)>> =
+    std::sync::Mutex::new(Vec::new());
 /// A79: hits the local player's shots did to other players' bodies (target id, damage in the
 /// game's health units), filled by the game, to be sent as Event::Hit by the session (B108).
 pub static LOCAL_HITS: std::sync::Mutex<Vec<(u8, u16)>> = std::sync::Mutex::new(Vec::new());
@@ -61,20 +66,27 @@ pub static LOCAL_HITS: std::sync::Mutex<Vec<(u8, u16)>> = std::sync::Mutex::new(
 pub static REMOTE_HITS: std::sync::Mutex<Vec<(u8, u16)>> = std::sync::Mutex::new(Vec::new());
 /// A80/B111: outfits of ambient peds the host reported (key, items), each sent once by the host's
 /// game; the session sends them as an ambient-outfit event (B111).
-pub static AMBIENT_OUTFITS_OUT: std::sync::Mutex<Vec<(u16, Vec<[u32; 2]>)>> = std::sync::Mutex::new(Vec::new());
+pub static AMBIENT_OUTFITS_OUT: std::sync::Mutex<Vec<(u16, Vec<[u32; 2]>)>> =
+    std::sync::Mutex::new(Vec::new());
 /// A114: vehicle part states to send: (key, [doors open, doors broken, tyres burst, windows gone, body health / 4, engine health / 4]); key 0 is
 /// the car the local player sits in, any other key one of our ambient vehicles (world host).
-pub static VEHICLE_STATUS_OUT: std::sync::Mutex<Vec<(u16, [u8; 6])>> = std::sync::Mutex::new(Vec::new());
+pub static VEHICLE_STATUS_OUT: std::sync::Mutex<Vec<(u16, [u8; 6])>> =
+    std::sync::Mutex::new(Vec::new());
 /// A114: vehicle part states received: (player id or 0 for the host's ambient vehicle, key, bits).
-pub static VEHICLE_STATUS_IN: std::sync::Mutex<Vec<(u8, u16, [u8; 6])>> = std::sync::Mutex::new(Vec::new());
+pub static VEHICLE_STATUS_IN: std::sync::Mutex<Vec<(u8, u16, [u8; 6])>> =
+    std::sync::Mutex::new(Vec::new());
 /// A116: what our ambient peds do with a gun, for the players who follow us (key, weapon, target player,
 /// flags, shot counter), and what the host we follow sent about its peds.
-pub static AMBIENT_COMBAT_OUT: std::sync::Mutex<Vec<(u16, u32, u8, u8, u8)>> = std::sync::Mutex::new(Vec::new());
-pub static AMBIENT_COMBAT_IN: std::sync::Mutex<Vec<(u16, u32, u8, u8, u8)>> = std::sync::Mutex::new(Vec::new());
+pub static AMBIENT_COMBAT_OUT: std::sync::Mutex<Vec<(u16, u32, u8, u8, u8)>> =
+    std::sync::Mutex::new(Vec::new());
+pub static AMBIENT_COMBAT_IN: std::sync::Mutex<Vec<(u16, u32, u8, u8, u8)>> =
+    std::sync::Mutex::new(Vec::new());
 /// A114: the parts fitted to vehicles, to send (key 0 = the car we sit in, else our ambient vehicle as a host)
 /// and received (player id or 0 for the host's ambient vehicle, key, item hashes).
-pub static VEHICLE_LOOK_OUT: std::sync::Mutex<Vec<(u16, Vec<u32>)>> = std::sync::Mutex::new(Vec::new());
-pub static VEHICLE_LOOK_IN: std::sync::Mutex<Vec<(u8, u16, Vec<u32>)>> = std::sync::Mutex::new(Vec::new());
+pub static VEHICLE_LOOK_OUT: std::sync::Mutex<Vec<(u16, Vec<u32>)>> =
+    std::sync::Mutex::new(Vec::new());
+pub static VEHICLE_LOOK_IN: std::sync::Mutex<Vec<(u8, u16, Vec<u32>)>> =
+    std::sync::Mutex::new(Vec::new());
 /// A116: our wanted level when it is due to be sent, and other players' (player id, level).
 pub static WANTED_OUT: std::sync::Mutex<Option<u8>> = std::sync::Mutex::new(None);
 pub static WANTED_IN: std::sync::Mutex<Vec<(u8, u8)>> = std::sync::Mutex::new(Vec::new());
@@ -85,8 +97,10 @@ pub static WEATHER_IN: std::sync::Mutex<Option<(u32, u32, f32)>> = std::sync::Mu
 /// A110: copies of the host's ambient peds that died on this client (keys), for the session to report.
 /// A123: world objects that broke / were looted here (model, place, state bits), for the session to send; and
 /// the ones other players reported, for the game side to apply.
-pub static OBJECTS_OUT: std::sync::Mutex<Vec<(u32, [f32; 3], u8)>> = std::sync::Mutex::new(Vec::new());
-pub static OBJECTS_IN: std::sync::Mutex<Vec<(u32, [f32; 3], u8)>> = std::sync::Mutex::new(Vec::new());
+pub static OBJECTS_OUT: std::sync::Mutex<Vec<(u32, [f32; 3], u8)>> =
+    std::sync::Mutex::new(Vec::new());
+pub static OBJECTS_IN: std::sync::Mutex<Vec<(u32, [f32; 3], u8)>> =
+    std::sync::Mutex::new(Vec::new());
 pub static AMBIENT_KILLS_OUT: std::sync::Mutex<Vec<(u16, u8)>> = std::sync::Mutex::new(Vec::new());
 /// A110: as host, peds of ours (keys) whose copy died on another client: the game kills them.
 pub static AMBIENT_KILLS_IN: std::sync::Mutex<Vec<(u16, u8)>> = std::sync::Mutex::new(Vec::new());
@@ -143,7 +157,11 @@ impl Camera {
 
     /// Straight-line distance from the camera, metres.
     pub fn distance(&self, world: [f64; 3]) -> f64 {
-        let d = [world[0] - self.pos[0], world[1] - self.pos[1], world[2] - self.pos[2]];
+        let d = [
+            world[0] - self.pos[0],
+            world[1] - self.pos[1],
+            world[2] - self.pos[2],
+        ];
         (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
     }
 }
@@ -183,6 +201,11 @@ pub trait GameApi {
     /// `clock_minutes` is minutes since midnight (0..1440); `weather` is a weather type hash.
     fn set_world(&mut self, clock_minutes: Option<u32>, weather: Option<u32>);
 
+    /// B125: moves the local player to a saved place, once per join (accounts only). Called on
+    /// the game thread, like the rest of the tick. The default does nothing: a game that cannot
+    /// move its player (or a mock) simply ignores it.
+    fn teleport(&mut self, _pos: [f64; 3]) {}
+
     /// B99/A80: the ambient host changed. `host` is its player id (0 = nobody, ambient sync off);
     /// `is_me` = we are the host now: keep our own traffic and report it. Otherwise, with a host,
     /// hide our own ambient population near players and show the host's (`ambient_apply`).
@@ -210,7 +233,10 @@ mod tests {
         m[0][0] = 1.0;
         m[1][1] = 1.0;
         m[2][3] = 1.0;
-        Camera { pos: [1000.0, 2000.0, 30.0], view_proj: m }
+        Camera {
+            pos: [1000.0, 2000.0, 30.0],
+            view_proj: m,
+        }
     }
 
     #[test]

@@ -25,31 +25,31 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::Graphics::Gdi::{
     ClientToScreen, CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteDC, DeleteObject,
-    GetTextExtentPoint32W, SelectObject, SetBkMode, SetTextColor, TextOutW, BITMAPINFO,
-    BITMAPINFOHEADER, BLENDFUNCTION, HDC, HFONT, HGDIOBJ, AC_SRC_ALPHA, AC_SRC_OVER,
-    ANTIALIASED_QUALITY, BI_RGB, DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS, FF_DONTCARE,
-    FW_NORMAL, TRANSPARENT,
+    GetTextExtentPoint32W, SelectObject, SetBkMode, SetTextColor, TextOutW, AC_SRC_ALPHA,
+    AC_SRC_OVER, ANTIALIASED_QUALITY, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION,
+    DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS, FF_DONTCARE, FW_NORMAL, HDC, HFONT, HGDIOBJ,
+    TRANSPARENT,
 };
+use windows_sys::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_MEMORY, SND_NODEFAULT};
 use windows_sys::Win32::System::DataExchange::{
     CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Memory::{GlobalLock, GlobalUnlock};
 use windows_sys::Win32::System::Threading::GetCurrentProcessId;
-use windows_sys::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_MEMORY, SND_NODEFAULT};
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, GetKeyState, GetKeyboardLayout, ToUnicodeEx, VK_BACK, VK_CAPITAL,
-    VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_F4, VK_LMENU, VK_LSHIFT, VK_MENU, VK_RETURN, VK_RMENU,
-    VK_RSHIFT, VK_SHIFT, VK_T, VK_TAB, VK_UP, VK_V,
+    GetAsyncKeyState, GetKeyState, GetKeyboardLayout, ToUnicodeEx, VK_BACK, VK_CAPITAL, VK_CONTROL,
+    VK_DOWN, VK_ESCAPE, VK_F2, VK_F3, VK_F4, VK_LMENU, VK_LSHIFT, VK_MENU, VK_RETURN, VK_RMENU,
+    VK_RSHIFT, VK_SHIFT, VK_SPACE, VK_T, VK_TAB, VK_UP, VK_V,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateWindowExW, DefWindowProcW, DispatchMessageW, EnumWindows, GetClientRect,
-    GetForegroundWindow, GetWindowThreadProcessId, IsWindowVisible, PeekMessageW, RegisterClassExW, SetWindowPos, SetWindowsHookExW, ShowWindow, TranslateMessage,
-    UpdateLayeredWindow, HHOOK, HWND_TOPMOST, MSG, PM_REMOVE, SWP_NOACTIVATE, SW_HIDE,
-    SW_SHOWNOACTIVATE, ULW_ALPHA, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN,
-    WM_SYSKEYUP, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_EX_TRANSPARENT, WS_POPUP,
+    GetForegroundWindow, GetWindowThreadProcessId, IsWindowVisible, PeekMessageW, RegisterClassExW,
+    SetWindowPos, SetWindowsHookExW, ShowWindow, TranslateMessage, UpdateLayeredWindow, HHOOK,
+    HWND_TOPMOST, MSG, PM_REMOVE, SWP_NOACTIVATE, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA,
+    WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSEXW, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 const fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
@@ -102,6 +102,68 @@ struct ChatLine {
     is_system: bool,
 }
 
+/// B125: which field of the account window has the keyboard.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LoginField {
+    Username,
+    Password,
+}
+
+/// B125: the account window (login or registration) the server asked for. It takes the
+/// keyboard until the player presses Enter on the Play line, so the game never gets the keys
+/// meant for the form. There is no mouse: the overlay window is click-through by design (it
+/// must not steal focus from the game), so Enter is the Play button.
+#[derive(Clone, Debug)]
+struct LoginForm {
+    username: String,
+    password: String,
+    field: LoginField,
+    /// F2 registers a new account instead of logging in.
+    register: bool,
+    /// A login was sent and its answer is not here yet.
+    busy: bool,
+    /// The server's last words (an error, or the welcome).
+    message: String,
+    /// The server accepted: Enter closes the window and the game goes on.
+    play: bool,
+    /// When the login was last sent, to resend it if the unreliable packet was lost.
+    sent_at: Option<Instant>,
+}
+
+/// A login with no answer is sent again this often (Auth and AuthResult are unreliable).
+const LOGIN_RESEND: Duration = Duration::from_secs(1);
+
+impl LoginForm {
+    fn new(text: &str) -> Self {
+        Self {
+            username: String::new(),
+            password: String::new(),
+            field: LoginField::Username,
+            register: false,
+            busy: false,
+            message: text.to_string(),
+            play: false,
+            sent_at: None,
+        }
+    }
+
+    /// The text field the keyboard edits.
+    fn field_mut(&mut self) -> &mut String {
+        match self.field {
+            LoginField::Username => &mut self.username,
+            LoginField::Password => &mut self.password,
+        }
+    }
+
+    /// Longest text the active field takes (the protocol's limits).
+    fn field_max(&self) -> usize {
+        match self.field {
+            LoginField::Username => revived_proto::MAX_NAME,
+            LoginField::Password => revived_proto::MAX_AUTH_PASSWORD,
+        }
+    }
+}
+
 struct ChatShared {
     lines: VecDeque<ChatLine>,
     input: String,
@@ -116,6 +178,13 @@ struct ChatShared {
     scroll_offset: usize,
     /// Our own player name, used to echo what we send (the server relays chat to everyone else).
     my_name: String,
+    /// B125: the account window, while the server wants a login.
+    login: Option<LoginForm>,
+    /// B125: logins submitted by the window, drained by the session.
+    login_outbox: Vec<(String, String, bool)>,
+    /// The `chat` switch: T opens chat. The overlay runs anyway, because the account window
+    /// needs the same window and keyboard hook.
+    chat_on: bool,
 }
 
 impl ChatShared {
@@ -129,6 +198,9 @@ impl ChatShared {
             dirty: true,
             scroll_offset: 0,
             my_name: String::new(),
+            login: None,
+            login_outbox: Vec::new(),
+            chat_on: true,
         }
     }
 
@@ -181,7 +253,9 @@ impl ChatShared {
     /// Any line still inside its TTL? Drives hiding the window once the last line expires.
     fn has_visible_lines(&self) -> bool {
         let now = Instant::now();
-        self.lines.iter().any(|l| now.duration_since(l.at) < LINE_TTL)
+        self.lines
+            .iter()
+            .any(|l| now.duration_since(l.at) < LINE_TTL)
     }
 
     fn append_text(&mut self, text: &str) {
@@ -206,7 +280,11 @@ impl ChatShared {
             self.outbox.push(text.clone());
             // The server relays chat to everyone *except* the sender (server/src/lib.rs), so echo
             // our own line here; otherwise a sent message would silently vanish from our screen.
-            let label = if self.my_name.is_empty() { "you".to_string() } else { self.my_name.clone() };
+            let label = if self.my_name.is_empty() {
+                "you".to_string()
+            } else {
+                self.my_name.clone()
+            };
             self.push_line(&format!("[{label}] {text}"));
             self.click_pending = true;
         }
@@ -230,11 +308,14 @@ impl ChatShared {
 static SHARED: OnceLock<Arc<Mutex<ChatShared>>> = OnceLock::new();
 
 /// Start the chat overlay thread (once per process). Safe to call more than once.
-/// `name` is the local player's name, used only to label our own echoed messages.
-pub fn start(name: &str, log: impl Fn(String) + Send + 'static) {
+/// `name` is the local player's name, used only to label our own echoed messages;
+/// `chat_on` is the `chat` switch (T opens chat). The overlay itself always runs, because the
+/// B125 account window needs the same window and keyboard hook.
+pub fn start(name: &str, chat_on: bool, log: impl Fn(String) + Send + 'static) {
     let shared = SHARED.get_or_init(|| Arc::new(Mutex::new(ChatShared::new())));
     if let Ok(mut chat) = shared.lock() {
         chat.my_name = name.to_string();
+        chat.chat_on = chat_on;
     }
     static STARTED: OnceLock<()> = OnceLock::new();
     if STARTED.set(()).is_err() {
@@ -263,6 +344,53 @@ pub fn drain_outgoing() -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// B125: opens the account window (the server asked for a login) with its text. Called again
+/// while it is open only replaces the message, so a repeated AuthNeeded doesn't clear the fields.
+pub fn open_login(text: &str) {
+    if let Some(shared) = SHARED.get() {
+        if let Ok(mut s) = shared.lock() {
+            // Only the first prompt sets the message: the server repeats AuthNeeded every
+            // Hello resend, and that must not wipe an error (or "logging in...") the player
+            // is reading.
+            if s.login.is_none() {
+                s.login = Some(LoginForm::new(text));
+            }
+            s.dirty = true;
+        }
+    }
+}
+
+/// B125: the server's answer to a login or registration. `ok` shows the Play line.
+pub fn login_result(ok: bool, text: &str) {
+    if let Some(shared) = SHARED.get() {
+        if let Ok(mut s) = shared.lock() {
+            if let Some(form) = s.login.as_mut() {
+                form.busy = false;
+                form.message = text.to_string();
+                if ok {
+                    form.play = true;
+                    // Never keep the password on screen once it is in.
+                    form.password.clear();
+                }
+            }
+            s.dirty = true;
+        }
+    }
+}
+
+/// B125: logins the player submitted since the last call (username, password, register).
+pub fn drain_login() -> Vec<(String, String, bool)> {
+    SHARED
+        .get()
+        .and_then(|shared| {
+            shared
+                .lock()
+                .ok()
+                .map(|mut s| std::mem::take(&mut s.login_outbox))
+        })
+        .unwrap_or_default()
+}
+
 // ---------------------------------------------------------------------------
 // Keyboard hook
 // ---------------------------------------------------------------------------
@@ -285,7 +413,9 @@ unsafe extern "system" fn keyboard_hook(code: i32, wparam: WPARAM, lparam: LPARA
         return CallNextHookEx(HHOOK::default(), code, wparam, lparam);
     };
 
-    let kb = unsafe { &*(lparam as *const windows_sys::Win32::UI::WindowsAndMessaging::KBDLLHOOKSTRUCT) };
+    let kb = unsafe {
+        &*(lparam as *const windows_sys::Win32::UI::WindowsAndMessaging::KBDLLHOOKSTRUCT)
+    };
     let vk = kb.vkCode;
     let message = wparam as u32;
     let down = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
@@ -335,8 +465,23 @@ unsafe fn handle_key(state: &HookState, vk: u32, scan: u32, first: bool) -> bool
         return false;
     };
 
+    // B125: the account window is modal: every key goes to it while it is up, except the
+    // window-manager combos (Alt+Tab / Alt+F4), which must keep working.
+    if chat.login.is_some() {
+        let alt = modifier_down(VK_MENU);
+        if vk == VK_LMENU as u32 || vk == VK_RMENU as u32 || vk == VK_MENU as u32 {
+            return false;
+        }
+        if alt && (vk == VK_TAB as u32 || vk == VK_F4 as u32) {
+            return false;
+        }
+        login_key(&mut chat, vk, scan, first);
+        return true;
+    }
+
     if !chat.open {
-        if first
+        if chat.chat_on
+            && first
             && vk == VK_T as u32
             && !modifier_down(VK_CONTROL)
             && !modifier_down(VK_MENU)
@@ -396,6 +541,74 @@ unsafe fn handle_key(state: &HookState, vk: u32, scan: u32, first: bool) -> bool
     true
 }
 
+/// B125: one key for the account window. Typed text goes to the active field; Tab switches
+/// fields; Enter logs in (or, once the server said yes, is the Play button); F2 registers.
+fn login_key(chat: &mut ChatShared, vk: u32, scan: u32, first: bool) {
+    chat.dirty = true;
+    if chat.login.as_ref().is_some_and(|f| f.play) {
+        // The Play button: Enter (or Space) closes the window; the game is already running.
+        if first && (vk == VK_RETURN as u32 || vk == VK_SPACE as u32) {
+            chat.login = None;
+        }
+        return;
+    }
+    let Some(form) = chat.login.as_mut() else {
+        return;
+    };
+    let ctrl = modifier_down(VK_CONTROL);
+    let alt = modifier_down(VK_MENU);
+    match vk {
+        v if v == VK_BACK as u32 => {
+            form.field_mut().pop();
+        }
+        v if first && v == VK_TAB as u32 => {
+            form.field = match form.field {
+                LoginField::Username => LoginField::Password,
+                LoginField::Password => LoginField::Username,
+            };
+        }
+        v if first && v == VK_RETURN as u32 => {
+            let username = form.username.trim().to_string();
+            let password = form.password.clone();
+            if form.busy {
+                // The previous login is still being checked.
+            } else if username.is_empty() || password.is_empty() {
+                form.message = "type a name and a password".into();
+            } else {
+                form.busy = true;
+                form.sent_at = Some(Instant::now());
+                form.message = if form.register {
+                    "registering...".into()
+                } else {
+                    "logging in...".into()
+                };
+                chat.login_outbox.push((username, password, form.register));
+            }
+        }
+        v if first && v == VK_F2 as u32 => {
+            form.register = true;
+            form.message = "register a new account (F3: log in)".into();
+        }
+        v if first && v == VK_F3 as u32 => {
+            form.register = false;
+            form.message = "log in (F2: register)".into();
+        }
+        _ if !ctrl && !alt => {
+            // SAFETY: the keyboard layout of the foreground window, as chat input does.
+            if let Some(text) = unsafe { translate_key(vk, scan) } {
+                let max = form.field_max();
+                let field = form.field_mut();
+                for ch in text.chars() {
+                    if field.chars().count() < max {
+                        field.push(ch);
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 fn modifier_down(key: windows_sys::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY) -> bool {
     unsafe { (GetAsyncKeyState(key as i32) as u16 & 0x8000) != 0 }
 }
@@ -453,7 +666,9 @@ unsafe fn clipboard_text() -> Option<String> {
                 while *ptr.add(len) != 0 {
                     len += 1;
                 }
-                result = Some(String::from_utf16_lossy(std::slice::from_raw_parts(ptr, len)));
+                result = Some(String::from_utf16_lossy(std::slice::from_raw_parts(
+                    ptr, len,
+                )));
                 let _ = GlobalUnlock(handle);
             }
         }
@@ -592,8 +807,20 @@ unsafe fn overlay_main(shared: Arc<Mutex<ChatShared>>, log: impl Fn(String)) {
                 continue;
             };
             let click = std::mem::take(&mut s.click_pending);
+            // A login whose answer never came (an unreliable packet was lost) goes again.
+            if let Some(form) = s.login.as_mut() {
+                if form.busy && form.sent_at.is_none_or(|t| t.elapsed() >= LOGIN_RESEND) {
+                    form.sent_at = Some(Instant::now());
+                    let req = (
+                        form.username.trim().to_string(),
+                        form.password.clone(),
+                        form.register,
+                    );
+                    s.login_outbox.push(req);
+                }
+            }
             let has_lines = s.has_visible_lines();
-            let rows = if (s.open || has_lines) && s.dirty {
+            let rows = if (s.open || s.login.is_some() || has_lines) && s.dirty {
                 s.dirty = false;
                 Some(build_rows(&s, blink_on))
             } else {
@@ -607,7 +834,7 @@ unsafe fn overlay_main(shared: Arc<Mutex<ChatShared>>, log: impl Fn(String)) {
 
         let show = shared
             .lock()
-            .map(|s| s.open || s.has_visible_lines())
+            .map(|s| s.open || s.login.is_some() || s.has_visible_lines())
             .unwrap_or(false);
         if !show {
             hide(&mut visible, hwnd);
@@ -640,12 +867,7 @@ fn hide(visible: &mut bool, hwnd: HWND) {
     }
 }
 
-unsafe extern "system" fn wndproc(
-    hwnd: HWND,
-    msg: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
+unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }
 
@@ -675,7 +897,12 @@ unsafe extern "system" fn enum_window(hwnd: HWND, lparam: LPARAM) -> i32 {
     if pid != ctx.pid || hwnd == ctx.exclude || unsafe { IsWindowVisible(hwnd) } == 0 {
         return 1;
     }
-    let mut rect = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    let mut rect = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
     if unsafe { GetClientRect(hwnd, &mut rect) } == 0 {
         return 1;
     }
@@ -708,7 +935,12 @@ fn find_larp_window(exclude: HWND) -> Option<HWND> {
 /// Screen-space client rectangle of `hwnd`: `(x, y, width, height)`.
 fn client_rect(hwnd: HWND) -> Option<(i32, i32, i32, i32)> {
     unsafe {
-        let mut rect = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        let mut rect = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
         if GetClientRect(hwnd, &mut rect) == 0 {
             return None;
         }
@@ -756,8 +988,56 @@ impl Row {
     }
 }
 
+/// B125: the account window's rows. The active field is the highlighted `input` row.
+fn login_rows(form: &LoginForm, blink_on: bool) -> Vec<Row> {
+    let cursor = |f: LoginField| {
+        if blink_on && form.field == f && !form.play {
+            "|"
+        } else {
+            ""
+        }
+    };
+    let field = |label: &str, text: String, f: LoginField| Row {
+        segments: vec![
+            Segment {
+                text: format!("{label}: "),
+                color: ACCENT_COLOR,
+            },
+            Segment {
+                text: format!("{text}{}", cursor(f)),
+                color: TEXT_COLOR,
+            },
+        ],
+        input: form.field == f && !form.play,
+    };
+    let masked: String = form.password.chars().map(|_| '*').collect();
+    let hint = if form.play {
+        "Enter: play".to_string()
+    } else if form.busy {
+        "waiting for the server...".to_string()
+    } else {
+        format!(
+            "Tab: next field   Enter: {}   F2: register   F3: log in",
+            if form.register { "register" } else { "log in" }
+        )
+    };
+    vec![
+        Row::message(
+            format!("ReVIved account  |  {}", form.message),
+            SYSTEM_COLOR,
+        ),
+        field("Name    ", form.username.clone(), LoginField::Username),
+        field("Password", masked, LoginField::Password),
+        Row::message(hint, SYSTEM_COLOR),
+    ]
+}
+
 /// Turn the shared chat state into rows ready for the renderer.
 fn build_rows(shared: &ChatShared, blink_on: bool) -> Vec<Row> {
+    // B125: the account window hides the chat behind it: it is what the keyboard talks to.
+    if let Some(form) = &shared.login {
+        return login_rows(form, blink_on);
+    }
     let mut rows: Vec<Row> = shared
         .visible_lines()
         .into_iter()
@@ -1074,9 +1354,7 @@ impl Renderer {
 
         // Keep the box readable even when the history is empty.
         let min_w = ((w as f32) * 0.38).clamp(340.0 * scale, 760.0 * scale) as i32;
-        let box_w = (max_w + pad * 2)
-            .max(min_w)
-            .min((w - margin * 2).max(1));
+        let box_w = (max_w + pad * 2).max(min_w).min((w - margin * 2).max(1));
         let box_h = rows.len() as i32 * self.line_h + pad * 2;
         let x0 = margin.min((w - 1).max(0));
         let y0 = (h - margin - box_h).max(0);
@@ -1185,7 +1463,10 @@ impl Drop for Renderer {
 }
 
 /// 32-bit top-down DIB: returns the bitmap and its pixel buffer.
-unsafe fn create_dib(width: i32, height: i32) -> Option<(windows_sys::Win32::Graphics::Gdi::HBITMAP, *mut u32)> {
+unsafe fn create_dib(
+    width: i32,
+    height: i32,
+) -> Option<(windows_sys::Win32::Graphics::Gdi::HBITMAP, *mut u32)> {
     let bmi = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
             biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
@@ -1200,20 +1481,17 @@ unsafe fn create_dib(width: i32, height: i32) -> Option<(windows_sys::Win32::Gra
             biClrUsed: 0,
             biClrImportant: 0,
         },
-        bmiColors: [windows_sys::Win32::Graphics::Gdi::RGBQUAD { rgbBlue: 0, rgbGreen: 0, rgbRed: 0, rgbReserved: 0 }; 1],
+        bmiColors: [windows_sys::Win32::Graphics::Gdi::RGBQUAD {
+            rgbBlue: 0,
+            rgbGreen: 0,
+            rgbRed: 0,
+            rgbReserved: 0,
+        }; 1],
     };
 
     let mut bits: *mut c_void = null_mut();
-    let bmp = unsafe {
-        CreateDIBSection(
-            0 as HDC,
-            &bmi,
-            DIB_RGB_COLORS,
-            &mut bits,
-            0 as HANDLE,
-            0,
-        )
-    };
+    let bmp =
+        unsafe { CreateDIBSection(0 as HDC, &bmi, DIB_RGB_COLORS, &mut bits, 0 as HANDLE, 0) };
     if bmp.is_null() {
         return None;
     }
@@ -1289,7 +1567,10 @@ mod tests {
             line.at = Instant::now() - LINE_TTL - Duration::from_secs(1);
         }
         assert!(s.visible_lines().is_empty());
-        assert!(!s.has_visible_lines(), "an expired line must hide the window again");
+        assert!(
+            !s.has_visible_lines(),
+            "an expired line must hide the window again"
+        );
     }
 
     #[test]
@@ -1309,12 +1590,18 @@ mod tests {
         for i in 0..(MAX_VISIBLE_LINES + 2) {
             s.push_line(&format!("line {i}"));
         }
-        assert_eq!(s.visible_lines().last().unwrap().text, format!("line {}", MAX_VISIBLE_LINES + 1));
+        assert_eq!(
+            s.visible_lines().last().unwrap().text,
+            format!("line {}", MAX_VISIBLE_LINES + 1)
+        );
         s.scroll_up();
         let older = s.visible_lines();
         // One line back: the window slides up by one, revealing line 1 and dropping the newest.
         assert_eq!(older.first().unwrap().text, "line 1");
-        assert_eq!(older.last().unwrap().text, format!("line {MAX_VISIBLE_LINES}"));
+        assert_eq!(
+            older.last().unwrap().text,
+            format!("line {MAX_VISIBLE_LINES}")
+        );
         for _ in 0..100 {
             s.scroll_up();
         }

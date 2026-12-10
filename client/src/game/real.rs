@@ -66,17 +66,31 @@ impl RealGame {
 
     /// With the A68 puppet switch on: the puppet calls borrow and drive ambient peds (game-memory writes).
     pub fn with_puppets(on: bool) -> Self {
-        Self { puppets_on: on, ..Self::default() }
+        Self {
+            puppets_on: on,
+            ..Self::default()
+        }
     }
 
     /// One line per puppet, for the log and the status file.
     pub fn puppet_report(&self) -> Vec<String> {
-        self.puppets.iter().flat_map(|(id, b)| [format!("puppet {id} {}", b.report()), format!("puppet {id} {}", b.cost_report())]).collect()
+        self.puppets
+            .iter()
+            .flat_map(|(id, b)| {
+                [
+                    format!("puppet {id} {}", b.report()),
+                    format!("puppet {id} {}", b.cost_report()),
+                ]
+            })
+            .collect()
     }
 
     /// (writes, put-back %) of each puppet.
     pub fn puppet_stats(&self) -> Vec<(u32, u64, f64)> {
-        self.puppets.iter().map(|(id, b)| (*id, b.writes, b.putback_pct())).collect()
+        self.puppets
+            .iter()
+            .map(|(id, b)| (*id, b.writes, b.putback_pct()))
+            .collect()
     }
 
     fn borrow_one(&self) -> Option<Borrowed> {
@@ -100,7 +114,10 @@ impl RealGame {
 
     /// The camera that renders the frame, unless it isn't the gameplay one (cutscene).
     fn gameplay_camera_dominant() -> bool {
-        match (mem::global_ptr(CAM_DOMINANT_DIRECTOR), mem::global_ptr(CAM_GAMEPLAY_DIRECTOR)) {
+        match (
+            mem::global_ptr(CAM_DOMINANT_DIRECTOR),
+            mem::global_ptr(CAM_GAMEPLAY_DIRECTOR),
+        ) {
             (Some(d), Some(g)) => d == g,
             _ => false,
         }
@@ -134,14 +151,22 @@ impl RealGame {
         if let Some((p, t)) = self.last.get() {
             let dt = now.duration_since(t).as_secs_f64();
             if dt > 0.004 {
-                let d = [(pos[0] - p[0]) / dt, (pos[1] - p[1]) / dt, (pos[2] - p[2]) / dt];
+                let d = [
+                    (pos[0] - p[0]) / dt,
+                    (pos[1] - p[1]) / dt,
+                    (pos[2] - p[2]) / dt,
+                ];
                 // A jump of more than 100 m/s is a teleport or respawn, not motion.
                 let v = if d.iter().any(|c| c.abs() > 100.0) {
                     [0.0; 3]
                 } else {
                     let old = self.vel.get();
                     let a = (dt / 0.1).min(1.0) as f32; // ~100 ms smoothing
-                    [old[0] + a * (d[0] as f32 - old[0]), old[1] + a * (d[1] as f32 - old[1]), old[2] + a * (d[2] as f32 - old[2])]
+                    [
+                        old[0] + a * (d[0] as f32 - old[0]),
+                        old[1] + a * (d[1] as f32 - old[1]),
+                        old[2] + a * (d[2] as f32 - old[2]),
+                    ]
                 };
                 self.vel.set(v);
                 self.last.set(Some((pos, now)));
@@ -154,7 +179,15 @@ impl RealGame {
 }
 
 /// Row-major, row-vector (Direct3D) view-projection, camera-relative, from the camera's world axes.
-pub fn view_proj(right: [f32; 3], forward: [f32; 3], up: [f32; 3], fov_deg: f32, near: f32, far: f32, aspect: f32) -> [[f32; 4]; 4] {
+pub fn view_proj(
+    right: [f32; 3],
+    forward: [f32; 3],
+    up: [f32; 3],
+    fov_deg: f32,
+    near: f32,
+    far: f32,
+    aspect: f32,
+) -> [[f32; 4]; 4] {
     let ys = 1.0 / (fov_deg.to_radians() * 0.5).tan();
     let xs = ys / aspect;
     let zf = far / (far - near);
@@ -165,7 +198,12 @@ pub fn view_proj(right: [f32; 3], forward: [f32; 3], up: [f32; 3], fov_deg: f32,
         [right[2], up[2], forward[2], 0.0],
         [0.0, 0.0, 0.0, 1.0],
     ];
-    let p = [[xs, 0.0, 0.0, 0.0], [0.0, ys, 0.0, 0.0], [0.0, 0.0, zf, 1.0], [0.0, 0.0, -near * zf, 0.0]];
+    let p = [
+        [xs, 0.0, 0.0, 0.0],
+        [0.0, ys, 0.0, 0.0],
+        [0.0, 0.0, zf, 1.0],
+        [0.0, 0.0, -near * zf, 0.0],
+    ];
     let mut m = [[0.0f32; 4]; 4];
     for (i, row) in m.iter_mut().enumerate() {
         for (j, out) in row.iter_mut().enumerate() {
@@ -176,7 +214,8 @@ pub fn view_proj(right: [f32; 3], forward: [f32; 3], up: [f32; 3], fov_deg: f32,
 }
 
 /// A96: the gameplay camera has been dominant since the last load or pause.
-static SEEN_GAMEPLAY_CAMERA: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static SEEN_GAMEPLAY_CAMERA: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 impl GameApi for RealGame {
     fn in_world(&self) -> bool {
@@ -201,7 +240,12 @@ impl GameApi for RealGame {
     fn local_state(&self) -> Option<PlayerState> {
         let ped = self.player()?;
         // SAFETY: a ptr_ok ped; the transform is at the start of the object.
-        let (pos, fwd) = unsafe { (mem::packed_position(ped + PED_POSITION), mem::vec3(ped + PED_FORWARD)) };
+        let (pos, fwd) = unsafe {
+            (
+                mem::packed_position(ped + PED_POSITION),
+                mem::vec3(ped + PED_FORWARD),
+            )
+        };
         // A ped not placed yet sits at the origin (b92-01 sent (0, 0, 1) on its first frame in the world).
         if (pos[0].abs() < 1.0 && pos[1].abs() < 1.0) || !fwd.iter().all(|c| c.is_finite()) {
             return None;
@@ -236,10 +280,12 @@ impl GameApi for RealGame {
             s.set(revived_proto::flags::DEAD, life & super::LIFE_DEAD != 0);
         }
         // A70: the car moves with the player, so the player's velocity is the car's (smooth following).
-        s.set_vehicle(super::vehicle::vehicle_state(mem::base(), ped).map(|mut v| {
-            v.vel = vel;
-            v
-        }));
+        s.set_vehicle(
+            super::vehicle::vehicle_state(mem::base(), ped).map(|mut v| {
+                v.vel = vel;
+                v
+            }),
+        );
         Some(s)
     }
 
@@ -265,7 +311,9 @@ impl GameApi for RealGame {
         if !self.puppets_on || !self.puppets.contains_key(&id.0) {
             return;
         }
-        let Some(pool) = Pool::get(mem::base()) else { return };
+        let Some(pool) = Pool::get(mem::base()) else {
+            return;
+        };
         if !self.puppets[&id.0].alive(&pool) {
             // The game removed the ped: borrow another one under the same id.
             self.puppets_lost += 1;
@@ -290,6 +338,28 @@ impl GameApi for RealGame {
     }
 
     fn set_world(&mut self, _clock_minutes: Option<u32>, _weather: Option<u32>) {}
+
+    /// B125: the saved place from the account, put back with the engine's own setters (the ones
+    /// the menu's teleport uses: they move every copy the game keeps of the entity). Windows
+    /// only; elsewhere there is no game to move.
+    fn teleport(&mut self, pos: [f64; 3]) {
+        #[cfg(windows)]
+        if let Some(ped) = self.player() {
+            let at = viper_rt::math::Vec3::new(pos[0] as f32, pos[1] as f32, pos[2] as f32);
+            // SAFETY: a live local ped; the engine setters validate the entity themselves.
+            unsafe {
+                match viper_rt::engine::ped_vehicle(ped) {
+                    // In a car the car carries the player: move it, and the seat follows.
+                    Some(veh) => {
+                        let _ = viper_rt::engine::set_entity_position(veh, at, true);
+                    }
+                    None => viper_rt::engine::set_ped_position(ped, at, true),
+                }
+            };
+        }
+        #[cfg(not(windows))]
+        let _ = pos;
+    }
 
     /// A80: who hosts ambient sync; when it's someone else, the dedicated world suppresses our own population.
     #[cfg(windows)]
@@ -318,19 +388,45 @@ mod tests {
     /// projects top-left, as in that job's last screenshot.
     #[test]
     fn projects_like_the_screenshot() {
-        let m = view_proj([0.999, 0.043, 0.0], [-0.041, 0.956, -0.291], [-0.013, 0.291, 0.957], 49.5503, 0.05, 800.0, ASPECT);
-        let cam = Camera { pos: [-2354.494, -5523.774, 7.734], view_proj: m };
+        let m = view_proj(
+            [0.999, 0.043, 0.0],
+            [-0.041, 0.956, -0.291],
+            [-0.013, 0.291, 0.957],
+            49.5503,
+            0.05,
+            800.0,
+            ASPECT,
+        );
+        let cam = Camera {
+            pos: [-2354.494, -5523.774, 7.734],
+            view_proj: m,
+        };
         let head = cam.project([-2354.93, -5522.94, 7.92]).expect("in front");
         assert!(head[0] > 0.1 && head[0] < 0.25, "{head:?}");
-        let centre = cam.project([-2354.494 - 0.041 * 10.0, -5523.774 + 0.956 * 10.0, 7.734 - 0.291 * 10.0]).unwrap();
-        assert!((centre[0] - 0.5).abs() < 0.01 && (centre[1] - 0.5).abs() < 0.01, "{centre:?}");
-        assert!(cam.project([-2354.494 + 0.041 * 10.0, -5523.774 - 0.956 * 10.0, 7.734]).is_none(), "behind");
+        let centre = cam
+            .project([
+                -2354.494 - 0.041 * 10.0,
+                -5523.774 + 0.956 * 10.0,
+                7.734 - 0.291 * 10.0,
+            ])
+            .unwrap();
+        assert!(
+            (centre[0] - 0.5).abs() < 0.01 && (centre[1] - 0.5).abs() < 0.01,
+            "{centre:?}"
+        );
+        assert!(
+            cam.project([-2354.494 + 0.041 * 10.0, -5523.774 - 0.956 * 10.0, 7.734])
+                .is_none(),
+            "behind"
+        );
     }
 
     #[test]
     fn heading_convention() {
         assert!(RealGame::heading_of([0.0, 1.0, 0.0]).abs() < 1e-6); // north
-        assert!((RealGame::heading_of([-1.0, 0.0, 0.0]) - std::f32::consts::FRAC_PI_2).abs() < 1e-6); // west = +90°
+        assert!(
+            (RealGame::heading_of([-1.0, 0.0, 0.0]) - std::f32::consts::FRAC_PI_2).abs() < 1e-6
+        ); // west = +90°
     }
 
     #[test]
@@ -347,7 +443,12 @@ mod tests {
 pub fn live_camera_aim() -> Option<([f64; 3], [f32; 3])> {
     let d = mem::global_ptr(CAM_DOMINANT_DIRECTOR)?;
     // SAFETY: a ptr_ok director; its frame lies in its first 0x80 bytes.
-    let (f, pos) = unsafe { (mem::vec3(d + DIR_FORWARD), mem::packed_position(d + DIR_POSITION)) };
+    let (f, pos) = unsafe {
+        (
+            mem::vec3(d + DIR_FORWARD),
+            mem::packed_position(d + DIR_POSITION),
+        )
+    };
     let len = (f[0] * f[0] + f[1] * f[1] + f[2] * f[2]).sqrt();
     if !(0.5..=1.5).contains(&len) {
         return None;
@@ -372,5 +473,8 @@ pub fn live_camera() -> Option<Camera> {
     if !(1.0..=170.0).contains(&fov) || !(near > 0.0 && far > near) {
         return None;
     }
-    Some(Camera { pos, view_proj: view_proj(r, f, u, fov, near, far, ASPECT) })
+    Some(Camera {
+        pos,
+        view_proj: view_proj(r, f, u, fov, near, far, ASPECT),
+    })
 }

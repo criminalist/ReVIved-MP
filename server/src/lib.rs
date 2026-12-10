@@ -3,6 +3,7 @@
 //! [`Server`] does no I/O and reads no clock: `handle` takes one packet, `tick` runs the 20 Hz
 //! relay, and both return the packets to send. `main.rs` wires it to a socket.
 
+pub mod accounts;
 pub mod ambient;
 pub mod combat;
 pub mod config;
@@ -14,9 +15,11 @@ pub mod record;
 /// 0.0.64: outfit lists end with outfit asset references and NPC copies are dressed from those alone, a wanted
 /// player hosts its area: a 0.0.63 client next to 0.0.64 ones would dress and host differently;
 /// 0.0.68: AmbientKill carries hits (how >= 0x80), which a host before 0.0.68 would take for a death).
+/// 0.0.77: Welcome carries the saved spawn and the account messages exist (B125); an older client
+/// cannot decode the new Welcome.
 /// Applies once the
 /// server itself is at least this version.
-pub const MIN_PATCH_0_0: u16 = 69;
+pub const MIN_PATCH_0_0: u16 = 77;
 /// A123: most world object states kept for joiners (B124: the least recently reported goes first).
 pub const MAX_OBJECTS: usize = 2000;
 /// A123: object states a joiner (or a restarted client) gets: the newest this many, through its paced backlog (B124).
@@ -27,8 +30,13 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::hash::{BuildHasher, Hasher};
 use std::net::SocketAddr;
 
-use revived_net::proto::{password_hash, Event, Message, MAX_AMBIENT_PER_MSG, Packet, PlayerState, RefuseReason, SnapshotEntry, MAX_NAME};
+use revived_net::proto::{
+    password_hash, Event, Message, Packet, PlayerState, RefuseReason, SnapshotEntry,
+    MAX_AMBIENT_PER_MSG, MAX_NAME,
+};
 use revived_net::{raw, Connection};
+
+use crate::accounts::Accounts;
 
 pub use config::Config;
 
@@ -44,6 +52,9 @@ pub const TAKEOVER_SILENT_US: u64 = 1_000_000;
 pub const CLOCK_EVERY_US: u64 = 30_000_000;
 /// Most addresses holding a Challenge at once; the oldest is forgotten past this.
 const MAX_PENDING: usize = 64;
+/// B125: joined players' positions are saved this often (plus on leave and shutdown), so a
+/// server crash costs at most this much walking.
+pub const POS_SAVE_EVERY_US: u64 = 10_000_000;
 
 /// Bye reasons sent by the server.
 pub mod bye {
@@ -79,6 +90,10 @@ struct Player {
     wanted: combat::Bucket,
     /// A123: world object states (broken, looted) this player may report.
     objects: combat::Bucket,
+    /// B125: the database account this player logged in as (`None` without accounts).
+    account: Option<i64>,
+    /// B125: where the account last left, sent in Welcome so the client can put the player back.
+    spawn: Option<[f64; 3]>,
 }
 
 /// B121: a player's join backlog is fed into its connection while fewer reliable events than this wait there.
@@ -103,12 +118,34 @@ impl Player {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum LogLine {
-    Joined { id: u8, name: String, addr: SocketAddr },
-    Left { id: u8, name: String, why: &'static str },
-    Refused { addr: SocketAddr, reason: RefuseReason, text: String },
-    Chat { id: u8, text: String },
+    Joined {
+        id: u8,
+        name: String,
+        addr: SocketAddr,
+    },
+    /// B125: something worth a line that no other variant covers (a failed position save).
+    Notice {
+        text: String,
+    },
+    Left {
+        id: u8,
+        name: String,
+        why: &'static str,
+    },
+    Refused {
+        addr: SocketAddr,
+        reason: RefuseReason,
+        text: String,
+    },
+    Chat {
+        id: u8,
+        text: String,
+    },
     /// A118: player `id` now gets the ambient world from `source` (its own id: it hosts its area; 0: nobody).
-    AmbientSource { id: u8, source: u8 },
+    AmbientSource {
+        id: u8,
+        source: u8,
+    },
 }
 
 pub struct Server {
@@ -132,6 +169,14 @@ pub struct Server {
     pub combat: combat::CombatStats,
     /// B99: ambient sync (host choice, the host's entities, relay).
     pub ambient: ambient::Ambient,
+    /// B125: the database worker, when this server uses accounts.
+    accounts: Option<Accounts>,
+    /// B125: addresses that logged in, with their account, until they leave.
+    authed: HashMap<SocketAddr, accounts::Login>,
+    /// B125: addresses with a login being checked, so one Auth is not sent twice.
+    auth_pending: std::collections::HashSet<SocketAddr>,
+    /// B125: when positions were last saved (see [`POS_SAVE_EVERY_US`]).
+    last_pos_save_us: u64,
 }
 
 fn random_u64() -> u64 {
@@ -158,7 +203,17 @@ impl Server {
             objects_seq: 0,
             combat: combat::CombatStats::default(),
             ambient: ambient::Ambient::default(),
+            accounts: None,
+            authed: HashMap::new(),
+            auth_pending: std::collections::HashSet::new(),
+            last_pos_save_us: 0,
         }
+    }
+
+    /// B125: turns accounts on (the login window before a join, and saved positions). The
+    /// database worker is opened by the caller (see [`accounts::Accounts::connect`]).
+    pub fn set_accounts(&mut self, accounts: Accounts) {
+        self.accounts = Some(accounts);
     }
 
     pub fn config(&self) -> &Config {
@@ -170,40 +225,165 @@ impl Server {
     }
 
     pub fn player_names(&self) -> Vec<(u8, String)> {
-        self.players.values().map(|p| (p.id, p.name.clone())).collect()
+        self.players
+            .values()
+            .map(|p| (p.id, p.name.clone()))
+            .collect()
     }
 
     /// B107: everyone with a state: (id, name, server time it arrived, newest state), for recording.
     pub fn states(&self) -> Vec<(u8, &str, u64, PlayerState)> {
-        self.players.values().filter_map(|p| p.state.map(|(t, s)| (p.id, p.name.as_str(), t, s))).collect()
+        self.players
+            .values()
+            .filter_map(|p| p.state.map(|(t, s)| (p.id, p.name.as_str(), t, s)))
+            .collect()
     }
 
     /// Game-clock minutes since midnight at server time `now_us`.
     pub fn clock_minutes(&self, now_us: u64) -> u16 {
-        let mins = self.cfg.clock_start as f64 + now_us as f64 / 1e6 / self.cfg.seconds_per_minute.max(0.001);
+        let mins = self.cfg.clock_start as f64
+            + now_us as f64 / 1e6 / self.cfg.seconds_per_minute.max(0.001);
         (mins as u64 % 1440) as u16
     }
 
-    fn refuse(&mut self, from: SocketAddr, reason: RefuseReason, text: String) -> (Packet, SocketAddr) {
-        self.log.push(LogLine::Refused { addr: from, reason, text: text.clone() });
+    /// B125: a login or registration request. The database worker checks it; its answer
+    /// ([`Self::poll_accounts`]) is an AuthResult, and a Hello then joins under the account.
+    fn auth(
+        &mut self,
+        from: SocketAddr,
+        username: &str,
+        password: &str,
+        register: bool,
+        out: &mut Vec<(Packet, SocketAddr)>,
+    ) {
+        if let Some(a) = self.authed.get(&from) {
+            // Already logged in (a resent Auth): repeat the good answer.
+            out.push((
+                raw(Message::AuthResult {
+                    ok: true,
+                    text: format!("logged in as {}", a.name),
+                }),
+                from,
+            ));
+            return;
+        }
+        let Some(accounts) = &self.accounts else {
+            out.push((
+                raw(Message::AuthResult {
+                    ok: false,
+                    text: "this server has no accounts; just join".into(),
+                }),
+                from,
+            ));
+            return;
+        };
+        if self.auth_pending.contains(&from) {
+            return; // one check at a time; the answer comes to the same address
+        }
+        let sent = accounts.send(accounts::Request::Login {
+            addr: from,
+            username: username.to_string(),
+            password: password.to_string(),
+            register,
+        });
+        if sent {
+            self.auth_pending.insert(from);
+        } else {
+            out.push((
+                raw(Message::AuthResult {
+                    ok: false,
+                    text: "accounts are unavailable right now".into(),
+                }),
+                from,
+            ));
+        }
+    }
+
+    /// B125: takes every finished login from the database worker: an AuthResult to its
+    /// address, and the account remembered so the next Hello joins.
+    fn poll_accounts(&mut self) -> Vec<(Packet, SocketAddr)> {
+        let Some(accounts) = &self.accounts else {
+            return Vec::new();
+        };
+        let (logins, failures) = accounts.poll();
+        for text in failures {
+            self.log.push(LogLine::Notice { text });
+        }
+        let mut out = Vec::with_capacity(logins.len());
+        for (addr, result) in logins {
+            self.auth_pending.remove(&addr);
+            match result {
+                Ok(login) => {
+                    out.push((
+                        raw(Message::AuthResult {
+                            ok: true,
+                            text: format!("logged in as {}", login.name),
+                        }),
+                        addr,
+                    ));
+                    self.authed.insert(addr, login);
+                }
+                Err(text) => out.push((raw(Message::AuthResult { ok: false, text }), addr)),
+            }
+        }
+        out
+    }
+
+    fn refuse(
+        &mut self,
+        from: SocketAddr,
+        reason: RefuseReason,
+        text: String,
+    ) -> (Packet, SocketAddr) {
+        self.log.push(LogLine::Refused {
+            addr: from,
+            reason,
+            text: text.clone(),
+        });
         (raw(Message::Refuse { reason, text }), from)
     }
 
     /// Takes in one packet from `from` at server time `now_us`.
-    pub fn handle(&mut self, p: Packet, from: SocketAddr, now_us: u64) -> Vec<(Packet, SocketAddr)> {
-        let mut out = Vec::new();
-        if let Message::Hello { name, password_hash: hash, version, exe_sha256 } = &p.msg {
+    pub fn handle(
+        &mut self,
+        p: Packet,
+        from: SocketAddr,
+        now_us: u64,
+    ) -> Vec<(Packet, SocketAddr)> {
+        // B125: answers from the database worker (logins checked off this loop) go out first.
+        let mut out = self.poll_accounts();
+        // B125: an Auth is answered by the worker; the join waits for its AuthResult.
+        if let Message::Auth {
+            username,
+            password,
+            register,
+        } = &p.msg
+        {
+            self.auth(from, username, password, *register, &mut out);
+            return out;
+        }
+        if let Message::Hello {
+            name,
+            password_hash: hash,
+            version,
+            exe_sha256,
+        } = &p.msg
+        {
             self.hello(from, name, hash, *version, exe_sha256, now_us, &mut out);
             return out;
         }
         let Some(&id) = self.by_addr.get(&from) else {
             return out; // not joined: only Hello is answered
         };
-        let Some(pl) = self.players.get_mut(&id) else { return out };
+        let Some(pl) = self.players.get_mut(&id) else {
+            return out;
+        };
         if p.header.session != pl.conn.session {
             return out;
         }
-        let Some(r) = pl.conn.receive(p) else { return out };
+        let Some(r) = pl.conn.receive(p) else {
+            return out;
+        };
         pl.last_heard_us = now_us;
         match r.msg {
             Message::State { state, .. } if r.newest => pl.state = Some((now_us, state)),
@@ -227,7 +407,10 @@ impl Server {
         for ev in r.events {
             match ev {
                 Event::Chat { text, .. } => {
-                    self.log.push(LogLine::Chat { id, text: text.clone() });
+                    self.log.push(LogLine::Chat {
+                        id,
+                        text: text.clone(),
+                    });
                     self.broadcast(Event::Chat { id, text }, Some(id));
                 }
                 // A77: relayed as is, with the sender's id.
@@ -238,7 +421,12 @@ impl Server {
                     }
                     self.broadcast(Event::Outfit { id, items }, Some(id));
                 }
-                Event::Shot { origin, dir, weapon, .. } => self.shot(id, origin, dir, weapon, now_us),
+                Event::Shot {
+                    origin,
+                    dir,
+                    weapon,
+                    ..
+                } => self.shot(id, origin, dir, weapon, now_us),
                 Event::Hit { target, damage, .. } => self.hit(id, target, damage, now_us),
                 // B99: ignored (host stays 0) while ambient sync is off on this server.
                 Event::AmbientOffer { on } if self.cfg.ambient => {
@@ -250,21 +438,54 @@ impl Server {
                     if self.ambient.outfit(id, key, &items) {
                         for to in self.ambient.dependents(id) {
                             if let Some(p) = self.players.get_mut(&to) {
-                                p.send_live(Event::AmbientOutfit { key, items: items.clone() });
+                                p.send_live(Event::AmbientOutfit {
+                                    key,
+                                    items: items.clone(),
+                                });
                             }
                         }
                     }
                 }
                 // A114: a vehicle's parts. A player's own car (key 0) goes to everyone else under their id;
                 // an ambient vehicle (key != 0) only from the ambient host, under id 0.
-                Event::VehicleStatus { key, doors_open, doors_broken, tyres, windows, body, engine, .. } => {
+                Event::VehicleStatus {
+                    key,
+                    doors_open,
+                    doors_broken,
+                    tyres,
+                    windows,
+                    body,
+                    engine,
+                    ..
+                } => {
                     if key == 0 {
-                        self.broadcast(Event::VehicleStatus { id, key, doors_open, doors_broken, tyres, windows, body, engine }, Some(id));
+                        self.broadcast(
+                            Event::VehicleStatus {
+                                id,
+                                key,
+                                doors_open,
+                                doors_broken,
+                                tyres,
+                                windows,
+                                body,
+                                engine,
+                            },
+                            Some(id),
+                        );
                     } else if self.cfg.ambient && self.ambient.is_host(id) {
                         // A118: an ambient vehicle's key means something only to the players following this host.
                         for to in self.ambient.dependents(id) {
                             if let Some(p) = self.players.get_mut(&to) {
-                                p.conn.send_event(Event::VehicleStatus { id: 0, key, doors_open, doors_broken, tyres, windows, body, engine });
+                                p.conn.send_event(Event::VehicleStatus {
+                                    id: 0,
+                                    key,
+                                    doors_open,
+                                    doors_broken,
+                                    tyres,
+                                    windows,
+                                    body,
+                                    engine,
+                                });
                             }
                         }
                     }
@@ -277,23 +498,42 @@ impl Server {
                     } else if self.cfg.ambient && self.ambient.look(id, key, &items) {
                         for to in self.ambient.dependents(id) {
                             if let Some(p) = self.players.get_mut(&to) {
-                                p.send_live(Event::VehicleLook { id: 0, key, items: items.clone() });
+                                p.send_live(Event::VehicleLook {
+                                    id: 0,
+                                    key,
+                                    items: items.clone(),
+                                });
                             }
                         }
                     }
                 }
                 // A116: a host's armed ped, to the players following that host.
-                Event::AmbientCombat { key, weapon, target, flags, shots } if self.cfg.ambient => {
+                Event::AmbientCombat {
+                    key,
+                    weapon,
+                    target,
+                    flags,
+                    shots,
+                } if self.cfg.ambient => {
                     use combat::{AMBIENT_COMBAT_BURST, AMBIENT_COMBAT_RATE};
                     // B121: per host, AMBIENT_COMBAT_RATE on average (see combat.rs).
                     let ok = self.ambient.is_host(id)
-                        && self.players.get_mut(&id).is_some_and(|p| p.ambient_combat.take(now_us, AMBIENT_COMBAT_RATE, AMBIENT_COMBAT_BURST));
+                        && self.players.get_mut(&id).is_some_and(|p| {
+                            p.ambient_combat
+                                .take(now_us, AMBIENT_COMBAT_RATE, AMBIENT_COMBAT_BURST)
+                        });
                     if !ok {
                         self.combat.ambient_combat_dropped += 1;
                     } else {
                         for to in self.ambient.dependents(id) {
                             if let Some(p) = self.players.get_mut(&to) {
-                                p.conn.send_event(Event::AmbientCombat { key, weapon, target, flags, shots });
+                                p.conn.send_event(Event::AmbientCombat {
+                                    key,
+                                    weapon,
+                                    target,
+                                    flags,
+                                    shots,
+                                });
                             }
                         }
                     }
@@ -302,8 +542,18 @@ impl Server {
                 Event::Wanted { level, .. } => {
                     use combat::{WANTED_BURST, WANTED_RATE};
                     // B121: a player's wanted level changes a few times a minute; WANTED_RATE caps a looping client.
-                    if self.players.get_mut(&id).is_some_and(|p| p.wanted.take(now_us, WANTED_RATE, WANTED_BURST)) {
-                        self.broadcast(Event::Wanted { id, level: level.min(6) }, Some(id));
+                    if self
+                        .players
+                        .get_mut(&id)
+                        .is_some_and(|p| p.wanted.take(now_us, WANTED_RATE, WANTED_BURST))
+                    {
+                        self.broadcast(
+                            Event::Wanted {
+                                id,
+                                level: level.min(6),
+                            },
+                            Some(id),
+                        );
                         // A116: a wanted player hosts its area (see Ambient::set_wanted).
                         if self.cfg.ambient {
                             let changed = self.ambient.set_wanted(id, level.min(6));
@@ -314,9 +564,19 @@ impl Server {
                     }
                 }
                 // A123: a world object broke or was looted on a player's game: to everyone else, and kept.
-                Event::WorldObject { model, pos, state, .. } => {
-                    if pos.iter().all(|c| c.is_finite()) && self.players.get_mut(&id).is_some_and(|p| p.objects.take(now_us, combat::OBJECT_RATE, combat::OBJECT_BURST)) {
-                        let key = (model, [pos[0].to_bits(), pos[1].to_bits(), pos[2].to_bits()]);
+                Event::WorldObject {
+                    model, pos, state, ..
+                } => {
+                    if pos.iter().all(|c| c.is_finite())
+                        && self.players.get_mut(&id).is_some_and(|p| {
+                            p.objects
+                                .take(now_us, combat::OBJECT_RATE, combat::OBJECT_BURST)
+                        })
+                    {
+                        let key = (
+                            model,
+                            [pos[0].to_bits(), pos[1].to_bits(), pos[2].to_bits()],
+                        );
                         self.objects_seq += 1;
                         let s = self.objects.entry(key).or_insert((pos, 0, 0));
                         s.1 |= state & 3;
@@ -324,11 +584,24 @@ impl Server {
                         // B124: drop the least recently reported (the map's own order is by model hash, so its
                         // first entry could be the one just added).
                         if self.objects.len() > MAX_OBJECTS {
-                            if let Some(old) = self.objects.iter().min_by_key(|(_, v)| v.2).map(|(k, _)| *k) {
+                            if let Some(old) = self
+                                .objects
+                                .iter()
+                                .min_by_key(|(_, v)| v.2)
+                                .map(|(k, _)| *k)
+                            {
                                 self.objects.remove(&old);
                             }
                         }
-                        self.broadcast(Event::WorldObject { id, model, pos, state: state & 3 }, Some(id));
+                        self.broadcast(
+                            Event::WorldObject {
+                                id,
+                                model,
+                                pos,
+                                state: state & 3,
+                            },
+                            Some(id),
+                        );
                     } else {
                         self.dropped_events += 1;
                     }
@@ -337,7 +610,11 @@ impl Server {
                 // host, else the lowest player id) and goes to everyone else.
                 Event::WorldWeather { prev, next, blend } => {
                     let host = self.ambient.host();
-                    let authority = if host != 0 { host } else { self.players.keys().copied().min().unwrap_or(0) };
+                    let authority = if host != 0 {
+                        host
+                    } else {
+                        self.players.keys().copied().min().unwrap_or(0)
+                    };
                     if id == authority && blend.is_finite() {
                         let blend = blend.clamp(0.0, 1.0);
                         self.weather_now = Some((prev, next, blend));
@@ -372,7 +649,12 @@ impl Server {
     ) {
         // Checks that need no password first, so a wrong build hears why straight away.
         // 0.0.33 added the Outfit event: older clients can't read it, so they're told to update.
-        if version[0] == 0 && version[1] == 0 && version[2] < MIN_PATCH_0_0 && self.version == [0, 0, self.version[2]] && self.version[2] >= MIN_PATCH_0_0 {
+        if version[0] == 0
+            && version[1] == 0
+            && version[2] < MIN_PATCH_0_0
+            && self.version == [0, 0, self.version[2]]
+            && self.version[2] >= MIN_PATCH_0_0
+        {
             let text = format!(
                 "this server needs ReVIved 0.0.{MIN_PATCH_0_0} or newer, you have {}.{}.{}: please update",
                 version[0], version[1], version[2]
@@ -397,7 +679,11 @@ impl Server {
         }
         let mut joined_salt = [0u8; 16];
         if !self.cfg.password.is_empty() {
-            let pending = self.pending.iter().find(|(a, _)| *a == from).map(|(_, s)| *s);
+            let pending = self
+                .pending
+                .iter()
+                .find(|(a, _)| *a == from)
+                .map(|(_, s)| *s);
             let salt = pending.or_else(|| self.by_addr.get(&from).map(|id| self.players[id].salt));
             let no_hash = *hash == [0; 32];
             match salt {
@@ -430,7 +716,24 @@ impl Server {
             }
         }
 
-        let name = clean_name(name);
+        // B125: with accounts on, a Hello joins only after its address logged in. The client
+        // shows the login window on AuthNeeded and answers with an Auth. A joined address keeps
+        // its entry until it leaves (remove drops it), so a resent Hello joins the same identity.
+        let login = self.authed.get(&from).cloned();
+        if self.accounts.is_some() && login.is_none() {
+            out.push((
+                raw(Message::AuthNeeded {
+                    text: "log in or register".into(),
+                }),
+                from,
+            ));
+            return;
+        }
+        // The account's display name is the in-game name; the Hello name only matters without one.
+        let name = match &login {
+            Some(login) => login.name.clone(),
+            None => clean_name(name),
+        };
         // Hello from an address already in. If we've heard nothing from it since Welcome, the
         // Welcome was lost: send it again on the same connection. Otherwise the client restarted
         // (or a late copy of its Hello arrived): start a new session, so both ends begin fresh.
@@ -456,6 +759,18 @@ impl Server {
             }
             self.remove(id, "rejoined under a new name");
         }
+        // B125: one session per account: a second login (another PC, or a restart from a new
+        // port) replaces the old one instead of joining twice under the same account.
+        if let Some(login) = &login {
+            if let Some(id) = self
+                .players
+                .values()
+                .find(|p| p.account == Some(login.player_id) && p.addr != from)
+                .map(|p| p.id)
+            {
+                self.remove(id, "logged in again");
+            }
+        }
         // B106: a client that crashed (larp killed, no Bye) and restarted comes back from a new port under
         // the same name while its old self is still waiting out PLAYER_TIMEOUT_US. Same IP and the old one
         // silent for TAKEOVER_SILENT_US: that's the same player, so the new Hello replaces the old one
@@ -475,21 +790,46 @@ impl Server {
             out.push(self.refuse(from, RefuseReason::Full, text));
             return;
         }
-        let Some(id) = (1..=u8::MAX).find(|i| !self.players.contains_key(i)) else { return };
-        let name = if name.is_empty() { format!("player{id}") } else { name };
-        if self.players.values().any(|p| p.name.eq_ignore_ascii_case(&name)) {
-            out.push(self.refuse(from, RefuseReason::NameTaken, format!("the name {name:?} is taken")));
+        let Some(id) = (1..=u8::MAX).find(|i| !self.players.contains_key(i)) else {
+            return;
+        };
+        let name = if name.is_empty() {
+            format!("player{id}")
+        } else {
+            name
+        };
+        // Names are unique without accounts. An account's display name is only a label (two
+        // accounts may pick the same one), so accounts skip this.
+        if login.is_none()
+            && self
+                .players
+                .values()
+                .any(|p| p.name.eq_ignore_ascii_case(&name))
+        {
+            out.push(self.refuse(
+                from,
+                RefuseReason::NameTaken,
+                format!("the name {name:?} is taken"),
+            ));
             return;
         }
         let session = self.new_session();
         let mut conn = Connection::new(session);
         // What a new player should know, reliably: motd, clock, weather.
         if !self.cfg.motd.is_empty() {
-            conn.send_event(Event::Chat { id: 0, text: self.cfg.motd.clone() });
+            conn.send_event(Event::Chat {
+                id: 0,
+                text: self.cfg.motd.clone(),
+            });
         }
-        conn.send_event(Event::Clock { minutes: self.clock_minutes(now_us) });
+        conn.send_event(Event::Clock {
+            minutes: self.clock_minutes(now_us),
+        });
         if self.cfg.weather != 0 {
-            conn.send_event(Event::Weather { hash: self.cfg.weather, blend: 1.0 });
+            conn.send_event(Event::Weather {
+                hash: self.cfg.weather,
+                blend: 1.0,
+            });
         }
         if let Some((prev, next, blend)) = self.weather_now {
             conn.send_event(Event::WorldWeather { prev, next, blend });
@@ -503,11 +843,42 @@ impl Server {
         }
         let mut backlog = self.queue_outfits(&mut conn, id);
         self.prepend_objects(&mut backlog);
-        self.broadcast(Event::Join { id, name: name.clone() }, None);
+        self.broadcast(
+            Event::Join {
+                id,
+                name: name.clone(),
+            },
+            None,
+        );
         let roster = self.roster_for(id);
-        self.players.insert(id, Player { id, name: name.clone(), addr: from, conn, salt: joined_salt, last_heard_us: now_us, state: None, shots: combat::Bucket::new(combat::SHOT_BURST), hits: combat::Bucket::new(combat::HIT_BURST), outfit: None, roster, backlog, ambient_combat: combat::Bucket::new(combat::AMBIENT_COMBAT_BURST), wanted: combat::Bucket::new(combat::WANTED_BURST), objects: combat::Bucket::new(combat::OBJECT_BURST) });
+        self.players.insert(
+            id,
+            Player {
+                id,
+                name: name.clone(),
+                addr: from,
+                conn,
+                salt: joined_salt,
+                last_heard_us: now_us,
+                state: None,
+                shots: combat::Bucket::new(combat::SHOT_BURST),
+                hits: combat::Bucket::new(combat::HIT_BURST),
+                outfit: None,
+                roster,
+                backlog,
+                ambient_combat: combat::Bucket::new(combat::AMBIENT_COMBAT_BURST),
+                wanted: combat::Bucket::new(combat::WANTED_BURST),
+                objects: combat::Bucket::new(combat::OBJECT_BURST),
+                account: login.as_ref().map(|a| a.player_id),
+                spawn: login.as_ref().and_then(|a| a.spawn),
+            },
+        );
         self.by_addr.insert(from, id);
-        self.log.push(LogLine::Joined { id, name, addr: from });
+        self.log.push(LogLine::Joined {
+            id,
+            name,
+            addr: from,
+        });
         out.push(self.welcome(id, now_us));
     }
 
@@ -519,7 +890,10 @@ impl Server {
         let mut backlog = VecDeque::new();
         for p in self.players.values().filter(|p| p.id != id) {
             if let Some(items) = &p.outfit {
-                conn.send_event(Event::Outfit { id: p.id, items: items.clone() });
+                conn.send_event(Event::Outfit {
+                    id: p.id,
+                    items: items.clone(),
+                });
             }
         }
         let host = self.ambient.source_of(id);
@@ -545,7 +919,12 @@ impl Server {
         let mut newest: Vec<_> = self.objects.iter().collect();
         newest.sort_by_key(|(_, v)| std::cmp::Reverse(v.2));
         for ((model, _), (pos, state, _)) in newest.into_iter().take(JOIN_OBJECTS) {
-            backlog.push_front(Event::WorldObject { id: 0, model: *model, pos: *pos, state: *state });
+            backlog.push_front(Event::WorldObject {
+                id: 0,
+                model: *model,
+                pos: *pos,
+                state: *state,
+            });
         }
     }
 
@@ -554,17 +933,37 @@ impl Server {
     fn tell_sources(&mut self, changed: &[(u8, u8)]) {
         for (id, source) in changed {
             let following = *source != 0 && source != id;
-            let outfits = if following { self.ambient.outfits_for_joiner(*source) } else { Vec::new() };
-            let looks = if following { self.ambient.looks_for_joiner(*source) } else { Vec::new() };
+            let outfits = if following {
+                self.ambient.outfits_for_joiner(*source)
+            } else {
+                Vec::new()
+            };
+            let looks = if following {
+                self.ambient.looks_for_joiner(*source)
+            } else {
+                Vec::new()
+            };
             if let Some(p) = self.players.get_mut(id) {
                 p.conn.send_event(Event::AmbientHost { id: *source });
                 // B121: a new source makes the old one's keys meaningless, pending ones too. B124: object
                 // states name their object by model and place, so they stay.
                 p.backlog.retain(|e| matches!(e, Event::WorldObject { .. }));
-                p.backlog.extend(outfits.into_iter().map(|(key, items)| Event::AmbientOutfit { key, items }));
-                p.backlog.extend(looks.into_iter().map(|(key, items)| Event::VehicleLook { id: 0, key, items }));
+                p.backlog.extend(
+                    outfits
+                        .into_iter()
+                        .map(|(key, items)| Event::AmbientOutfit { key, items }),
+                );
+                p.backlog
+                    .extend(looks.into_iter().map(|(key, items)| Event::VehicleLook {
+                        id: 0,
+                        key,
+                        items,
+                    }));
             }
-            self.log.push(LogLine::AmbientSource { id: *id, source: *source });
+            self.log.push(LogLine::AmbientSource {
+                id: *id,
+                source: *source,
+            });
         }
     }
 
@@ -578,13 +977,24 @@ impl Server {
     }
 
     fn roster_for(&self, id: u8) -> Vec<(u8, String)> {
-        self.players.values().filter(|p| p.id != id).map(|p| (p.id, p.name.clone())).collect()
+        self.players
+            .values()
+            .filter(|p| p.id != id)
+            .map(|p| (p.id, p.name.clone()))
+            .collect()
     }
 
     fn welcome(&mut self, id: u8, now_us: u64) -> (Packet, SocketAddr) {
         let pl = self.players.get_mut(&id).unwrap();
         let players = pl.roster.clone();
-        let p = pl.conn.build(Message::Welcome { player_id: id, tick_rate: TICK_RATE, server_time_us: now_us, players });
+        let p = pl.conn.build(Message::Welcome {
+            player_id: id,
+            tick_rate: TICK_RATE,
+            server_time_us: now_us,
+            players,
+            // B125: the saved place (accounts only), applied once by the client.
+            spawn: pl.spawn,
+        });
         (p, pl.addr)
     }
 
@@ -596,18 +1006,30 @@ impl Server {
     /// B98: relay a shot to the players in range (see `combat`).
     fn shot(&mut self, id: u8, origin: [f64; 3], dir: [f32; 3], weapon: u32, now_us: u64) {
         use combat::*;
-        let near_shooter = self.pos(id).is_none_or(|p| dist(p, origin) <= SHOT_ORIGIN_SLACK_M);
+        let near_shooter = self
+            .pos(id)
+            .is_none_or(|p| dist(p, origin) <= SHOT_ORIGIN_SLACK_M);
         let ok = shot_ok(origin, dir)
             && near_shooter
-            && self.players.get_mut(&id).is_some_and(|p| p.shots.take(now_us, SHOT_RATE, SHOT_BURST));
+            && self
+                .players
+                .get_mut(&id)
+                .is_some_and(|p| p.shots.take(now_us, SHOT_RATE, SHOT_BURST));
         if !ok {
             self.combat.shots_dropped += 1;
             return;
         }
         self.combat.shots_relayed += 1;
-        let ev = Event::Shot { id, origin, dir, weapon };
+        let ev = Event::Shot {
+            id,
+            origin,
+            dir,
+            weapon,
+        };
         for p in self.players.values_mut().filter(|p| p.id != id) {
-            if p.state.is_none_or(|(_, s)| dist(s.pos, origin) <= SHOT_RANGE_M) {
+            if p.state
+                .is_none_or(|(_, s)| dist(s.pos, origin) <= SHOT_RANGE_M)
+            {
                 p.conn.send_event(ev.clone());
             }
         }
@@ -623,7 +1045,10 @@ impl Server {
         let ok = target != id
             && self.players.contains_key(&target)
             && in_range
-            && self.players.get_mut(&id).is_some_and(|p| p.hits.take(now_us, HIT_RATE, HIT_BURST));
+            && self
+                .players
+                .get_mut(&id)
+                .is_some_and(|p| p.hits.take(now_us, HIT_RATE, HIT_BURST));
         if !ok {
             self.combat.hits_dropped += 1;
             return;
@@ -633,7 +1058,11 @@ impl Server {
         }
         self.combat.hits_delivered += 1;
         if let Some(t) = self.players.get_mut(&target) {
-            t.conn.send_event(Event::Hit { id, target, damage: damage.min(DAMAGE_CAP) });
+            t.conn.send_event(Event::Hit {
+                id,
+                target,
+                damage: damage.min(DAMAGE_CAP),
+            });
         }
     }
 
@@ -646,16 +1075,46 @@ impl Server {
     fn remove(&mut self, id: u8, why: &'static str) {
         if let Some(p) = self.players.remove(&id) {
             self.by_addr.remove(&p.addr);
-            self.log.push(LogLine::Left { id, name: p.name, why });
+            self.authed.remove(&p.addr);
+            // B125: remember where the player left from, so the next join starts there.
+            if let (Some(account), Some(accounts), Some((_, s))) =
+                (p.account, &self.accounts, p.state)
+            {
+                accounts.save_position(account, s.pos);
+            }
+            self.log.push(LogLine::Left {
+                id,
+                name: p.name,
+                why,
+            });
             self.broadcast(Event::Leave { id }, None);
             let changed = self.ambient.remove(id);
             self.tell_sources(&changed);
         }
     }
 
+    /// B125: hands every joined account's newest place to the database worker (no waiting).
+    fn save_positions(&self) {
+        let Some(accounts) = &self.accounts else {
+            return;
+        };
+        for p in self.players.values() {
+            if let (Some(account), Some((_, s))) = (p.account, p.state) {
+                accounts.save_position(account, s.pos);
+            }
+        }
+    }
+
     /// The 20 Hz relay: drops silent players, sends Clock every 30 s, and one or more Snapshots to every
     /// player with the newest state of everyone else.
     pub fn tick(&mut self, now_us: u64) -> Vec<(Packet, SocketAddr)> {
+        // B125: finished logins go out, and everyone's place is saved now and then (a crash then
+        // costs at most a few seconds of walking).
+        let mut out = self.poll_accounts();
+        if now_us.saturating_sub(self.last_pos_save_us) >= POS_SAVE_EVERY_US {
+            self.last_pos_save_us = now_us;
+            self.save_positions();
+        }
         let silent: Vec<u8> = self
             .players
             .values()
@@ -670,13 +1129,17 @@ impl Server {
             let minutes = self.clock_minutes(now_us);
             self.broadcast(Event::Clock { minutes }, None);
         }
-        let states: Vec<(u8, u64, PlayerState)> =
-            self.players.values().filter_map(|p| p.state.map(|(t, s)| (p.id, t, s))).collect();
-        let mut out = Vec::with_capacity(self.players.len());
+        let states: Vec<(u8, u64, PlayerState)> = self
+            .players
+            .values()
+            .filter_map(|p| p.state.map(|(t, s)| (p.id, t, s)))
+            .collect();
+        out.reserve(self.players.len());
         // B99: the host's ambient entities near each other player, at 5 Hz.
         // A118: who hosts where follows the players' places.
         if self.cfg.ambient {
-            let places: Vec<(u8, [f64; 3])> = states.iter().map(|(id, _, s)| (*id, s.pos)).collect();
+            let places: Vec<(u8, [f64; 3])> =
+                states.iter().map(|(id, _, s)| (*id, s.pos)).collect();
             let changed = self.ambient.place(&places, now_us);
             self.tell_sources(&changed);
         }
@@ -685,14 +1148,22 @@ impl Server {
                 let Some((_, s)) = p.state else { continue };
                 let near = self.ambient.near(p.id, s.pos);
                 for chunk in near.chunks(MAX_AMBIENT_PER_MSG) {
-                    out.push((p.conn.build(Message::Ambient { time_us: now_us, entities: chunk.to_vec() }), p.addr));
+                    out.push((
+                        p.conn.build(Message::Ambient {
+                            time_us: now_us,
+                            entities: chunk.to_vec(),
+                        }),
+                        p.addr,
+                    ));
                 }
             }
         }
         for p in self.players.values_mut() {
             // B121: the join backlog, a few events at a time.
             while p.conn.unacked_events() < BACKLOG_IN_FLIGHT {
-                let Some(ev) = p.backlog.pop_front() else { break };
+                let Some(ev) = p.backlog.pop_front() else {
+                    break;
+                };
                 p.conn.send_event(ev);
             }
             let players: Vec<_> = states
@@ -707,10 +1178,19 @@ impl Server {
             // Seven entries always fit, even with vehicle state. Preserve a heartbeat
             // when no peer has published state yet.
             if players.is_empty() {
-                out.push((p.conn.build(Message::Snapshot { server_time_us: now_us, players }), p.addr));
+                out.push((
+                    p.conn.build(Message::Snapshot {
+                        server_time_us: now_us,
+                        players,
+                    }),
+                    p.addr,
+                ));
             } else {
                 for batch in players.chunks(7) {
-                    let msg = Message::Snapshot { server_time_us: now_us, players: batch.to_vec() };
+                    let msg = Message::Snapshot {
+                        server_time_us: now_us,
+                        players: batch.to_vec(),
+                    };
                     out.push((p.conn.build(msg), p.addr));
                 }
             }
@@ -725,7 +1205,20 @@ impl Server {
 
     /// Bye to everyone, for a clean shutdown.
     pub fn shutdown(&mut self) -> Vec<(Packet, SocketAddr)> {
-        let out = self.players.values_mut().map(|p| (p.conn.build(Message::Bye { reason: bye::SHUTDOWN }), p.addr)).collect();
+        // B125: the last places before the session ends.
+        self.save_positions();
+        let out = self
+            .players
+            .values_mut()
+            .map(|p| {
+                (
+                    p.conn.build(Message::Bye {
+                        reason: bye::SHUTDOWN,
+                    }),
+                    p.addr,
+                )
+            })
+            .collect();
         self.players.clear();
         self.by_addr.clear();
         out

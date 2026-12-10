@@ -137,6 +137,8 @@ impl BlockingPlayers<'_> {
         fn set_password(player_id: i64, password: &str) -> Result<()>;
         fn clear_password(player_id: i64) -> Result<()>;
         fn verify_password(player_id: i64, password: &str) -> Result<bool>;
+        fn save_position(player_id: i64, pos: [f64; 3]) -> Result<()>;
+        fn position(player_id: i64) -> Result<Option<[f64; 3]>>;
         fn delete(player_id: i64) -> Result<bool>;
     }
 }

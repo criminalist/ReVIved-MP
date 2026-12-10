@@ -8,3 +8,4 @@ description = "ReVIved UDP relay and session owner"
 
 [dependencies]
 revived-net = { path = "../crates/revived-net" }
+revived-db = { path = "../crates/revived-db" }

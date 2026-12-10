@@ -23,15 +23,38 @@ pub const SEND_EVERY_US: u64 = 50_000;
 /// Net thread → tick.
 #[derive(Clone, Debug, PartialEq)]
 pub enum FromNet {
-    Joined { player_id: u8, players: Vec<(u8, String)> },
-    Refused { reason: RefuseReason, text: String },
+    Joined {
+        player_id: u8,
+        players: Vec<(u8, String)>,
+        /// B125: the saved place to spawn at (accounts), applied once in the world.
+        spawn: Option<[f64; 3]>,
+    },
+    Refused {
+        reason: RefuseReason,
+        text: String,
+    },
+    /// B125: the server uses accounts; the login window opens with this text.
+    AuthNeeded {
+        text: String,
+    },
+    /// B125: the server's answer to a login or registration.
+    AuthResult {
+        ok: bool,
+        text: String,
+    },
     /// Other players' states, each with the server time it was taken at.
     Snapshot(Vec<(u8, u64, PlayerState)>),
     Event(Event),
     /// Server clock minus our clock (µs) and the round trip, from the net thread's ClockSync.
-    Clock { offset_us: i64, rtt_us: u64 },
+    Clock {
+        offset_us: i64,
+        rtt_us: u64,
+    },
     /// B99: one relay message of the ambient host's entities near us.
-    Ambient { server_time_us: u64, entities: Vec<AmbientEntity> },
+    Ambient {
+        server_time_us: u64,
+        entities: Vec<AmbientEntity>,
+    },
     Closed,
 }
 
@@ -43,29 +66,68 @@ pub enum ToNet {
     /// The local outfit (A77).
     Outfit(Vec<[u32; 2]>),
     /// A shot the local player fired (B103/A78).
-    Shot { origin: [f64; 3], dir: [f32; 3], weapon: u32 },
+    Shot {
+        origin: [f64; 3],
+        dir: [f32; 3],
+        weapon: u32,
+    },
     /// B108/A79: the local player's shot hit `target`'s body for `damage` (shooter decides).
-    Hit { target: u8, damage: u16 },
+    Hit {
+        target: u8,
+        damage: u16,
+    },
     /// B99: we can host ambient sync (sent once per join when the `ambient` switch is on).
     AmbientOffer(bool),
     /// B99: our ambient entities, as the host (5 Hz).
     Ambient(Vec<AmbientEntity>),
     /// B111: the outfit of our ambient ped `key`, as the host (once per ped, from game::AMBIENT_OUTFITS_OUT).
-    AmbientOutfit { key: u16, items: Vec<[u32; 2]> },
+    AmbientOutfit {
+        key: u16,
+        items: Vec<[u32; 2]>,
+    },
     /// A110: our copy of the host's ambient ped `key` died here (from game::AMBIENT_KILLS_OUT).
-    AmbientKill { key: u16, how: u8 },
+    AmbientKill {
+        key: u16,
+        how: u8,
+    },
     /// A114: a vehicle's parts changed: key 0 = the car we sit in, else our ambient vehicle `key` (host).
-    VehicleStatus { key: u16, bits: [u8; 6] },
+    VehicleStatus {
+        key: u16,
+        bits: [u8; 6],
+    },
     /// A116: what our ambient ped `key` does with a gun (host; from game::AMBIENT_COMBAT_OUT).
-    AmbientCombat { key: u16, weapon: u32, target: u8, flags: u8, shots: u8 },
+    AmbientCombat {
+        key: u16,
+        weapon: u32,
+        target: u8,
+        flags: u8,
+        shots: u8,
+    },
     /// A116: our wanted level (from game::WANTED_OUT).
     Wanted(u8),
     /// A123: an object of the world broke / was looted here (from game::OBJECTS_OUT).
-    WorldObject { model: u32, pos: [f32; 3], state: u8 },
+    WorldObject {
+        model: u32,
+        pos: [f32; 3],
+        state: u8,
+    },
     /// A114: the parts fitted to the car we sit in (key 0) or to our ambient vehicle `key` (host).
-    VehicleLook { key: u16, items: Vec<u32> },
+    VehicleLook {
+        key: u16,
+        items: Vec<u32>,
+    },
     /// A113: the title's weather here (every 5 s; the server uses the authority's).
-    WorldWeather { prev: u32, next: u32, blend: f32 },
+    WorldWeather {
+        prev: u32,
+        next: u32,
+        blend: f32,
+    },
+    /// B125: a login or registration typed into the account window.
+    Auth {
+        username: String,
+        password: String,
+        register: bool,
+    },
 }
 
 /// B99: how often the host reports its ambient entities, and the most per report.
@@ -140,7 +202,12 @@ pub const TAG_HEIGHT: f64 = 1.25;
 
 /// 0..1 left-to-right side of `world` as seen from `cam`, valid behind the camera too: clip x over |w|.
 fn side_of(cam: &Camera, world: [f64; 3]) -> f32 {
-    let rel = [(world[0] - cam.pos[0]) as f32, (world[1] - cam.pos[1]) as f32, (world[2] - cam.pos[2]) as f32, 1.0];
+    let rel = [
+        (world[0] - cam.pos[0]) as f32,
+        (world[1] - cam.pos[1]) as f32,
+        (world[2] - cam.pos[2]) as f32,
+        1.0,
+    ];
     let m = &cam.view_proj;
     let x: f32 = (0..4).map(|r| rel[r] * m[r][0]).sum();
     let w: f32 = (0..4).map(|r| rel[r] * m[r][3]).sum();
@@ -172,6 +239,8 @@ pub struct Session {
     pub rtt_us: Option<u64>,
     last_send_us: Option<u64>,
     pub views: Vec<GhostView>,
+    /// B125: a saved place from Welcome, applied to the local player once in the world.
+    spawn_pending: Option<[f64; 3]>,
     pub local: Option<PlayerState>,
     pub camera: Option<Camera>,
     pub in_world: bool,
@@ -216,6 +285,7 @@ impl Session {
             outfit_sent: Vec::new(),
             outfit_sent_us: None,
             views: Vec::new(),
+            spawn_pending: None,
             local: None,
             camera: None,
             in_world: false,
@@ -234,13 +304,20 @@ impl Session {
     /// Takes in one message from the net thread. Returns a line for the log, if it's worth one.
     pub fn on_net(&mut self, m: FromNet) -> Option<String> {
         match m {
-            FromNet::Joined { player_id, players } => {
+            FromNet::Joined {
+                player_id,
+                players,
+                spawn,
+            } => {
                 self.phase = Phase::Joined;
                 self.player_id = Some(player_id);
                 self.names = players.iter().cloned().collect();
                 self.buffers.clear();
                 self.join_alerts.clear();
-                self.join_alerts.push(format!("Connected  |  {}/16 players", self.names.len() + 1));
+                // B125: put the player back where they left, once the world is there (tick).
+                self.spawn_pending = spawn;
+                self.join_alerts
+                    .push(format!("Connected  |  {}/16 players", self.names.len() + 1));
                 // B99: a new session: offer again; the server says who hosts (nobody until it does).
                 self.ambient.offered = false;
                 self.set_ambient_host(0);
@@ -250,6 +327,19 @@ impl Session {
                 self.phase = Phase::Refused;
                 self.refused = Some(format!("{reason:?}: {text}"));
                 Some(format!("refused by the server: {reason:?}: {text}"))
+            }
+            // B125: accounts. The window lives in the chat overlay (it owns the keyboard hook);
+            // the session only passes the server's words on and forwards what was typed.
+            FromNet::AuthNeeded { text } => {
+                crate::overlay::chat::open_login(&text);
+                Some(format!("accounts: {text}"))
+            }
+            FromNet::AuthResult { ok, text } => {
+                crate::overlay::chat::login_result(ok, &text);
+                Some(format!(
+                    "accounts: {} ({text})",
+                    if ok { "in" } else { "refused" }
+                ))
             }
             FromNet::Snapshot(players) => {
                 self.snapshots += 1;
@@ -263,8 +353,13 @@ impl Session {
             FromNet::Event(Event::Join { id, name }) => {
                 let line = format!("#{id} {name:?} joined");
                 if Some(id) != self.player_id && self.names.insert(id, name.clone()).is_none() {
-                    if self.join_alerts.len() == 16 { self.join_alerts.remove(0); }
-                    self.join_alerts.push(format!("{name} connected  |  {}/16 players", self.names.len() + 1));
+                    if self.join_alerts.len() == 16 {
+                        self.join_alerts.remove(0);
+                    }
+                    self.join_alerts.push(format!(
+                        "{name} connected  |  {}/16 players",
+                        self.names.len() + 1
+                    ));
                     // The chat overlay shows joins too, so a player who types instead of reading the
                     // HUD still notices someone arriving.
                     crate::overlay::chat::push_line(&format!("[server] {name} joined"));
@@ -278,7 +373,12 @@ impl Session {
                 }
                 Some(format!("#{id} outfit: {n} items"))
             }
-            FromNet::Event(Event::Shot { id, origin, dir, weapon }) => {
+            FromNet::Event(Event::Shot {
+                id,
+                origin,
+                dir,
+                weapon,
+            }) => {
                 if let Ok(mut q) = crate::game::REMOTE_SHOTS.lock() {
                     if q.len() < 64 {
                         q.push((id, origin, dir, weapon));
@@ -312,7 +412,11 @@ impl Session {
                 let line = if id == 0 {
                     format!("[server] {text}")
                 } else {
-                    let name = self.names.get(&id).cloned().unwrap_or_else(|| format!("#{id}"));
+                    let name = self
+                        .names
+                        .get(&id)
+                        .cloned()
+                        .unwrap_or_else(|| format!("#{id}"));
                     format!("[{name}] {text}")
                 };
                 crate::overlay::chat::push_line(&line);
@@ -332,7 +436,10 @@ impl Session {
             }
             FromNet::Event(Event::AmbientKill { key, how }) => {
                 // A110: only the host acts on it (the server sends it to the host only).
-                if self.ambient.on && self.ambient.host != 0 && Some(self.ambient.host) == self.player_id {
+                if self.ambient.on
+                    && self.ambient.host != 0
+                    && Some(self.ambient.host) == self.player_id
+                {
                     if let Ok(mut q) = crate::game::AMBIENT_KILLS_IN.lock() {
                         if q.len() < 64 {
                             q.push((key, how));
@@ -344,7 +451,10 @@ impl Session {
             FromNet::Event(Event::AmbientOutfit { key, items }) => {
                 // B111: same rule as relays. Kept until the tick, so a host change in the same batch (the game
                 // clears its outfits on it) can't wipe them.
-                if self.ambient.on && self.ambient.host != 0 && Some(self.ambient.host) != self.player_id {
+                if self.ambient.on
+                    && self.ambient.host != 0
+                    && Some(self.ambient.host) != self.player_id
+                {
                     self.ambient.outfits_received += 1;
                     if self.ambient.outfit_inbox.len() >= MAX_AMBIENT_OUTFIT_INBOX {
                         self.ambient.outfit_inbox.remove(0);
@@ -353,9 +463,15 @@ impl Session {
                 }
                 None
             }
-            FromNet::Ambient { server_time_us, entities } => {
+            FromNet::Ambient {
+                server_time_us,
+                entities,
+            } => {
                 // Only while someone else hosts; a late relay after a host change is dropped.
-                if self.ambient.on && self.ambient.host != 0 && Some(self.ambient.host) != self.player_id {
+                if self.ambient.on
+                    && self.ambient.host != 0
+                    && Some(self.ambient.host) != self.player_id
+                {
                     self.ambient.entities_received += entities.len() as u64;
                     if self.ambient.inbox.len() >= MAX_AMBIENT_INBOX {
                         self.ambient.inbox.remove(0);
@@ -364,9 +480,18 @@ impl Session {
                 }
                 None
             }
-            FromNet::Event(Event::AmbientCombat { key, weapon, target, flags, shots }) => {
+            FromNet::Event(Event::AmbientCombat {
+                key,
+                weapon,
+                target,
+                flags,
+                shots,
+            }) => {
                 // A116: only while someone else hosts (keys are that host's).
-                if self.ambient.on && self.ambient.host != 0 && Some(self.ambient.host) != self.player_id {
+                if self.ambient.on
+                    && self.ambient.host != 0
+                    && Some(self.ambient.host) != self.player_id
+                {
                     if let Ok(mut q) = crate::game::AMBIENT_COMBAT_IN.lock() {
                         if q.len() < 256 {
                             q.push((key, weapon, target, flags, shots));
@@ -383,7 +508,9 @@ impl Session {
                 }
                 None
             }
-            FromNet::Event(Event::WorldObject { model, pos, state, .. }) => {
+            FromNet::Event(Event::WorldObject {
+                model, pos, state, ..
+            }) => {
                 if let Ok(mut q) = crate::game::OBJECTS_IN.lock() {
                     if q.len() < 2048 {
                         q.push((model, pos, state));
@@ -399,11 +526,24 @@ impl Session {
                 }
                 None
             }
-            FromNet::Event(Event::VehicleStatus { id, key, doors_open, doors_broken, tyres, windows, body, engine }) => {
+            FromNet::Event(Event::VehicleStatus {
+                id,
+                key,
+                doors_open,
+                doors_broken,
+                tyres,
+                windows,
+                body,
+                engine,
+            }) => {
                 // A114: for the game side to apply to that player's car or to the host's vehicle copy.
                 if let Ok(mut q) = crate::game::VEHICLE_STATUS_IN.lock() {
                     if q.len() < 256 {
-                        q.push((id, key, [doors_open, doors_broken, tyres, windows, body, engine]));
+                        q.push((
+                            id,
+                            key,
+                            [doors_open, doors_broken, tyres, windows, body, engine],
+                        ));
                     }
                 }
                 None
@@ -493,7 +633,11 @@ impl Session {
                 }
             }
         }
-        if me && self.phase == Phase::Joined && a.last_report_us.is_none_or(|t| now_us.saturating_sub(t) >= AMBIENT_REPORT_EVERY_US) {
+        if me
+            && self.phase == Phase::Joined
+            && a.last_report_us
+                .is_none_or(|t| now_us.saturating_sub(t) >= AMBIENT_REPORT_EVERY_US)
+        {
             a.last_report_us = Some(now_us);
             let mut v = game.ambient_report();
             v.truncate(MAX_AMBIENT_REPORT);
@@ -507,6 +651,14 @@ impl Session {
 
     pub fn tick<G: GameApi>(&mut self, game: &mut G, now_us: u64) -> Vec<ToNet> {
         let mut out = Vec::new();
+        // B125: what the player typed into the account window, before the join.
+        for (username, password, register) in crate::overlay::chat::drain_login() {
+            out.push(ToNet::Auth {
+                username,
+                password,
+                register,
+            });
+        }
         self.ambient_tick(game, now_us, &mut out);
         // A114: vehicle part changes the game side found (a few per tick).
         if self.phase == Phase::Joined {
@@ -522,10 +674,20 @@ impl Session {
             if let Ok(mut q) = crate::game::AMBIENT_COMBAT_OUT.lock() {
                 let n = q.len().min(12);
                 for (key, weapon, target, flags, shots) in q.drain(..n) {
-                    out.push(ToNet::AmbientCombat { key, weapon, target, flags, shots });
+                    out.push(ToNet::AmbientCombat {
+                        key,
+                        weapon,
+                        target,
+                        flags,
+                        shots,
+                    });
                 }
             }
-            if let Some(level) = crate::game::WANTED_OUT.lock().ok().and_then(|mut w| w.take()) {
+            if let Some(level) = crate::game::WANTED_OUT
+                .lock()
+                .ok()
+                .and_then(|mut w| w.take())
+            {
                 out.push(ToNet::Wanted(level));
             }
             if let Ok(mut q) = crate::game::OBJECTS_OUT.lock() {
@@ -543,16 +705,29 @@ impl Session {
             }
         }
         // A113: our weather to the server every 5 s (it relays the authority's only).
-        if self.phase == Phase::Joined && self.weather_sent_us.is_none_or(|t| now_us.saturating_sub(t) >= 5_000_000) {
-            if let Some((prev, next, blend)) = crate::game::LOCAL_WEATHER.lock().ok().and_then(|w| *w) {
+        if self.phase == Phase::Joined
+            && self
+                .weather_sent_us
+                .is_none_or(|t| now_us.saturating_sub(t) >= 5_000_000)
+        {
+            if let Some((prev, next, blend)) =
+                crate::game::LOCAL_WEATHER.lock().ok().and_then(|w| *w)
+            {
                 self.weather_sent_us = Some(now_us);
                 out.push(ToNet::WorldWeather { prev, next, blend });
             }
         }
-        let dt = self.last_tick_us.map_or(0.0, |t| now_us.saturating_sub(t) as f32 / 1e6);
+        let dt = self
+            .last_tick_us
+            .map_or(0.0, |t| now_us.saturating_sub(t) as f32 / 1e6);
         self.last_tick_us = Some(now_us);
         // Players who left (or a closed session): hand their peds back.
-        let gone: Vec<u8> = self.puppets.keys().filter(|id| !self.buffers.contains_key(id)).copied().collect();
+        let gone: Vec<u8> = self
+            .puppets
+            .keys()
+            .filter(|id| !self.buffers.contains_key(id))
+            .copied()
+            .collect();
         for id in gone {
             if let Some(p) = self.puppets.remove(&id) {
                 game.puppet_remove(p);
@@ -562,10 +737,15 @@ impl Session {
         self.in_world = game.in_world();
         // B103/B105: take the game's shots every tick, so none pile up before the join or during loading
         // and go out later as a burst from old positions. Sent below only when joined.
-        let shots: Vec<([f64; 3], [f32; 3], u32)> =
-            crate::game::LOCAL_SHOTS.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
+        let shots: Vec<([f64; 3], [f32; 3], u32)> = crate::game::LOCAL_SHOTS
+            .lock()
+            .map(|mut q| std::mem::take(&mut *q))
+            .unwrap_or_default();
         // B108: hits too, for the same reason.
-        let hits: Vec<(u8, u16)> = crate::game::LOCAL_HITS.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
+        let hits: Vec<(u8, u16)> = crate::game::LOCAL_HITS
+            .lock()
+            .map(|mut q| std::mem::take(&mut *q))
+            .unwrap_or_default();
         // The death camera isn't the gameplay camera, so in_world is false while the local player is
         // dead. Keep sending (others must see the death for as long as it lasts) and keep the
         // others' bodies (A74).
@@ -578,6 +758,14 @@ impl Session {
             return out;
         }
         self.local = local;
+        // B125: put the player back where they left, once, now that the world is really there.
+        // Applied on the game thread (the tick's thread), like the menu's teleport.
+        if let Some(pos) = self.spawn_pending {
+            if self.in_world {
+                self.spawn_pending = None;
+                game.teleport(pos);
+            }
+        }
         self.camera = game.camera();
         let joined = self.phase == Phase::Joined && self.local.is_some();
         self.shots_dropped += queue_shots(shots, joined, &mut out);
@@ -587,15 +775,24 @@ impl Session {
         if self.phase == Phase::Joined {
             if let Some(s) = self.local {
                 // A77: our outfit, when it changes and every 10 s (late joiners get it within 10 s).
-                let outfit = crate::game::LOCAL_OUTFIT.lock().map(|o| o.clone()).unwrap_or_default();
+                let outfit = crate::game::LOCAL_OUTFIT
+                    .lock()
+                    .map(|o| o.clone())
+                    .unwrap_or_default();
                 if !outfit.is_empty()
-                    && (outfit != self.outfit_sent || self.outfit_sent_us.is_none_or(|t| now_us.saturating_sub(t) >= 10_000_000))
+                    && (outfit != self.outfit_sent
+                        || self
+                            .outfit_sent_us
+                            .is_none_or(|t| now_us.saturating_sub(t) >= 10_000_000))
                 {
                     self.outfit_sent_us = Some(now_us);
                     self.outfit_sent = outfit.clone();
                     out.push(ToNet::Outfit(outfit));
                 }
-                if self.last_send_us.is_none_or(|t| now_us.saturating_sub(t) >= SEND_EVERY_US) {
+                if self
+                    .last_send_us
+                    .is_none_or(|t| now_us.saturating_sub(t) >= SEND_EVERY_US)
+                {
                     self.last_send_us = Some(now_us);
                     self.states_sent += 1;
                     out.push(ToNet::State(s));
@@ -610,17 +807,39 @@ impl Session {
             }
         }
         self.views.clear();
-        let Some(offset) = self.offset_us else { return out };
+        let Some(offset) = self.offset_us else {
+            return out;
+        };
         let server_now = (now_us as i64).saturating_add(offset).max(0) as u64;
         for (&id, buf) in self.buffers.iter_mut() {
-            let Some((state, kind)) = buf.sample(server_now) else { continue };
+            let Some((state, kind)) = buf.sample(server_now) else {
+                continue;
+            };
             let head = [state.pos[0], state.pos[1], state.pos[2] + TAG_HEIGHT];
             let (dist, screen, tag, side) = match &self.camera {
-                Some(c) => (c.distance(state.pos), c.project(state.pos), c.project(head), side_of(c, state.pos)),
+                Some(c) => (
+                    c.distance(state.pos),
+                    c.project(state.pos),
+                    c.project(head),
+                    side_of(c, state.pos),
+                ),
                 None => (f64::NAN, None, None, 0.5),
             };
-            let name = self.names.get(&id).cloned().unwrap_or_else(|| format!("#{id}"));
-            self.views.push(GhostView { id, name, state, kind, dist, screen, tag, side });
+            let name = self
+                .names
+                .get(&id)
+                .cloned()
+                .unwrap_or_else(|| format!("#{id}"));
+            self.views.push(GhostView {
+                id,
+                name,
+                state,
+                kind,
+                dist,
+                screen,
+                tag,
+                side,
+            });
         }
         if self.puppets_on {
             for v in &self.views {
@@ -657,7 +876,10 @@ impl Session {
     /// real walk that follows the ground (`REVIVED_RECORD_PATH`). `None` outside the world.
     pub fn path_line(&self, t_s: f64) -> Option<String> {
         let l = self.local.filter(|_| self.in_world)?;
-        Some(format!("{t_s:.2} {:.3} {:.3} {:.3} {:.4} {}", l.pos[0], l.pos[1], l.pos[2], l.heading, l.move_mode as u8))
+        Some(format!(
+            "{t_s:.2} {:.3} {:.3} {:.3} {:.4} {}",
+            l.pos[0], l.pos[1], l.pos[2], l.heading, l.move_mode as u8
+        ))
     }
 
     /// The overlay's one-line HUD.
@@ -665,7 +887,11 @@ impl Session {
         let mut s = format!("ReVIved {version} | {}", self.phase.name());
         if let Some(p) = self.player_id {
             let others = self.names.keys().filter(|&&id| id != p).count();
-            let _ = write!(s, " as #{p} | {others} other{}", if others == 1 { "" } else { "s" });
+            let _ = write!(
+                s,
+                " as #{p} | {others} other{}",
+                if others == 1 { "" } else { "s" }
+            );
         }
         if let Some(r) = self.rtt_us {
             let _ = write!(s, " | {:.0} ms", r as f64 / 1000.0);
@@ -678,14 +904,25 @@ impl Session {
         let mut s = format!(
             "{}{}, in world {}, sent {}, snapshots {}, rtt {}",
             self.phase.name(),
-            self.player_id.map(|p| format!(" as #{p}")).unwrap_or_default(),
+            self.player_id
+                .map(|p| format!(" as #{p}"))
+                .unwrap_or_default(),
             self.in_world,
             self.states_sent,
             self.snapshots,
-            self.rtt_us.map(|r| format!("{:.1} ms", r as f64 / 1000.0)).unwrap_or("-".into())
+            self.rtt_us
+                .map(|r| format!("{:.1} ms", r as f64 / 1000.0))
+                .unwrap_or("-".into())
         );
         if let Some(l) = &self.local {
-            let _ = write!(s, ", me at ({:.1}, {:.1}, {:.1}) heading {:.0} deg", l.pos[0], l.pos[1], l.pos[2], l.heading.to_degrees());
+            let _ = write!(
+                s,
+                ", me at ({:.1}, {:.1}, {:.1}) heading {:.0} deg",
+                l.pos[0],
+                l.pos[1],
+                l.pos[2],
+                l.heading.to_degrees()
+            );
         }
         if self.shots_dropped > 0 {
             let _ = write!(s, ", local shots dropped {}", self.shots_dropped);
@@ -699,8 +936,16 @@ impl Session {
         }
         if self.ambient.on {
             let a = &self.ambient;
-            let _ = write!(s, ", ambient host #{} (sent {} in {} reports, received {})", a.host, a.entities_sent, a.reports_sent, a.entities_received);
-            let _ = write!(s, ", ped outfits sent {} received {}", a.outfits_sent, a.outfits_received);
+            let _ = write!(
+                s,
+                ", ambient host #{} (sent {} in {} reports, received {})",
+                a.host, a.entities_sent, a.reports_sent, a.entities_received
+            );
+            let _ = write!(
+                s,
+                ", ped outfits sent {} received {}",
+                a.outfits_sent, a.outfits_received
+            );
         }
         for v in &self.views {
             let _ = write!(
@@ -712,14 +957,20 @@ impl Session {
                 v.state.pos[2],
                 v.dist,
                 v.kind,
-                v.screen.map(|p| format!("({:.3}, {:.3})", p[0], p[1])).unwrap_or("behind".into())
+                v.screen
+                    .map(|p| format!("({:.3}, {:.3})", p[0], p[1]))
+                    .unwrap_or("behind".into())
             );
         }
         s
     }
 
     /// The status file for the runner (JSON, written by the entry thread about once a second).
-    pub fn status_json(&self, version: &str, budget: Option<&super::budget::BudgetReport>) -> String {
+    pub fn status_json(
+        &self,
+        version: &str,
+        budget: Option<&super::budget::BudgetReport>,
+    ) -> String {
         let mut j = format!(
             "{{\"revived\":\"{version}\",\"phase\":\"{}\",\"player_id\":{},\"in_world\":{},\"states_sent\":{},\"snapshots\":{},\"rtt_ms\":{}",
             self.phase.name(),
@@ -734,7 +985,11 @@ impl Session {
         }
         match &self.local {
             Some(l) => {
-                let _ = write!(j, ",\"me\":[{:.2},{:.2},{:.2}]", l.pos[0], l.pos[1], l.pos[2]);
+                let _ = write!(
+                    j,
+                    ",\"me\":[{:.2},{:.2},{:.2}]",
+                    l.pos[0], l.pos[1], l.pos[2]
+                );
             }
             None => j.push_str(",\"me\":null"),
         }
@@ -768,7 +1023,11 @@ impl Session {
             j.push(']');
         }
         if let Some(b) = budget {
-            let _ = write!(j, ",\"budget\":{{\"ticks\":{},\"avg_us\":{:.1},\"max_us\":{:.1},\"over\":{}}}", b.ticks, b.avg_us, b.max_us, b.over);
+            let _ = write!(
+                j,
+                ",\"budget\":{{\"ticks\":{},\"avg_us\":{:.1},\"max_us\":{:.1},\"over\":{}}}",
+                b.ticks, b.avg_us, b.max_us, b.over
+            );
         }
         j.push('}');
         j
@@ -801,7 +1060,16 @@ fn queue_shots(shots: Vec<([f64; 3], [f32; 3], u32)>, send: bool, out: &mut Vec<
         return n as u64;
     }
     let keep = n.min(MAX_SHOTS_PER_TICK);
-    out.extend(shots.into_iter().take(keep).map(|(origin, dir, weapon)| ToNet::Shot { origin, dir, weapon }));
+    out.extend(
+        shots
+            .into_iter()
+            .take(keep)
+            .map(|(origin, dir, weapon)| ToNet::Shot {
+                origin,
+                dir,
+                weapon,
+            }),
+    );
     (n - keep) as u64
 }
 
@@ -830,20 +1098,33 @@ mod tests {
     use crate::core::mock::MockGame;
 
     fn at(x: f64, y: f64) -> PlayerState {
-        PlayerState { pos: [x, y, 0.0], ..Default::default() }
+        PlayerState {
+            pos: [x, y, 0.0],
+            ..Default::default()
+        }
     }
 
     #[test]
     fn join_alerts_count_the_local_player_and_ignore_duplicate_joins() {
         let mut session = Session::new();
-        session.on_net(FromNet::Joined { player_id: 1, players: vec![(2, "already here".into())] });
-        let join = Event::Join { id: 3, name: "bot1".into() };
+        session.on_net(FromNet::Joined {
+            player_id: 1,
+            players: vec![(2, "already here".into())],
+            spawn: None,
+        });
+        let join = Event::Join {
+            id: 3,
+            name: "bot1".into(),
+        };
         session.on_net(FromNet::Event(join.clone()));
         session.on_net(FromNet::Event(join));
-        assert_eq!(session.join_alerts, [
-            "Connected  |  2/16 players",
-            "bot1 connected  |  3/16 players",
-        ]);
+        assert_eq!(
+            session.join_alerts,
+            [
+                "Connected  |  2/16 players",
+                "bot1 connected  |  3/16 players",
+            ]
+        );
     }
 
     #[test]
@@ -851,7 +1132,11 @@ mod tests {
         let mut s = Session::new();
         let mut g = MockGame::new();
         assert!(s.tick(&mut g, 0).is_empty());
-        s.on_net(FromNet::Joined { player_id: 1, players: vec![] });
+        s.on_net(FromNet::Joined {
+            player_id: 1,
+            players: vec![],
+            spawn: None,
+        });
         let mut l = MockGame::loading();
         assert!(s.tick(&mut l, 1_000_000).is_empty());
         assert!(!s.in_world);
@@ -861,11 +1146,19 @@ mod tests {
     fn state_goes_out_at_20_hz() {
         let mut s = Session::new();
         let mut g = MockGame::new();
-        s.on_net(FromNet::Joined { player_id: 1, players: vec![(2, "bot".into())] });
+        s.on_net(FromNet::Joined {
+            player_id: 1,
+            players: vec![(2, "bot".into())],
+            spawn: None,
+        });
         let mut sent = 0;
         for f in 0..60u64 {
             g.advance(1.0 / 60.0);
-            sent += s.tick(&mut g, f * 16_667).iter().filter(|m| matches!(m, ToNet::State(_))).count();
+            sent += s
+                .tick(&mut g, f * 16_667)
+                .iter()
+                .filter(|m| matches!(m, ToNet::State(_)))
+                .count();
         }
         assert!((19..=21).contains(&sent), "{sent}");
     }
@@ -876,7 +1169,10 @@ mod tests {
         use std::sync::atomic::Ordering::Relaxed;
         let mut s = Session::new();
         let before = crate::game::SERVER_CLOCK.load(Relaxed) >> 16;
-        assert_eq!(s.on_net(FromNet::Event(Event::Clock { minutes: 1439 })), None);
+        assert_eq!(
+            s.on_net(FromNet::Event(Event::Clock { minutes: 1439 })),
+            None
+        );
         let v = crate::game::SERVER_CLOCK.load(Relaxed);
         assert_eq!((v >> 16, v & 0xffff), (before + 1, 1439));
         // A bad value from a newer/buggy server stays a valid time of day.
@@ -889,29 +1185,52 @@ mod tests {
     fn ghosts_are_interpolated_named_projected_and_leave() {
         let mut s = Session::new();
         let mut g = MockGame::new();
-        s.on_net(FromNet::Joined { player_id: 1, players: vec![(2, "bot".into())] });
+        s.on_net(FromNet::Joined {
+            player_id: 1,
+            players: vec![(2, "bot".into())],
+            spawn: None,
+        });
         // Server clock = ours + 1 s.
-        s.on_net(FromNet::Clock { offset_us: 1_000_000, rtt_us: 2_000 });
+        s.on_net(FromNet::Clock {
+            offset_us: 1_000_000,
+            rtt_us: 2_000,
+        });
         let me = g.local_state().unwrap().pos;
         // The bot 10 m in front of the mock's chase camera, moving +x; a snapshot of mine is ignored.
         let ahead = |dx: f64| at(me[0] + dx, me[1] + 10.0);
-        s.on_net(FromNet::Snapshot(vec![(2, 1_000_000, ahead(0.0)), (1, 1_000_000, at(0.0, 0.0))]));
+        s.on_net(FromNet::Snapshot(vec![
+            (2, 1_000_000, ahead(0.0)),
+            (1, 1_000_000, at(0.0, 0.0)),
+        ]));
         s.on_net(FromNet::Snapshot(vec![(2, 1_050_000, ahead(1.0))]));
         // Local 150 ms → server 1.15 s, drawn 100 ms behind = 1.05 s: the second snapshot.
         s.tick(&mut g, 125_000);
         assert_eq!(s.views.len(), 1);
         let v = &s.views[0];
         assert_eq!((v.id, v.name.as_str()), (2, "bot"));
-        assert!((v.state.pos[0] - (me[0] + 0.5)).abs() < 1e-6, "{:?}", v.state.pos);
+        assert!(
+            (v.state.pos[0] - (me[0] + 0.5)).abs() < 1e-6,
+            "{:?}",
+            v.state.pos
+        );
         assert!(v.dist > 5.0 && v.screen.is_some());
         let tag = v.tag.unwrap();
         assert!(tag[1] < v.screen.unwrap()[1], "tag above the feet");
         assert!(v.side > 0.5, "a bit right of centre: {}", v.side);
-        assert_eq!(s.hud("0.0.4"), "ReVIved 0.0.4 | joined as #1 | 1 other | 2 ms");
+        assert_eq!(
+            s.hud("0.0.4"),
+            "ReVIved 0.0.4 | joined as #1 | 1 other | 2 ms"
+        );
         let line = s.summary();
-        assert!(line.contains("joined as #1") && line.contains("bot at"), "{line}");
+        assert!(
+            line.contains("joined as #1") && line.contains("bot at"),
+            "{line}"
+        );
         let json = s.status_json("0.0.2", None);
-        assert!(json.contains("\"phase\":\"joined\"") && json.contains("\"name\":\"bot\""), "{json}");
+        assert!(
+            json.contains("\"phase\":\"joined\"") && json.contains("\"name\":\"bot\""),
+            "{json}"
+        );
         s.on_net(FromNet::Event(Event::Leave { id: 2 }));
         s.tick(&mut g, 200_000);
         assert!(s.views.is_empty());
@@ -925,7 +1244,10 @@ mod tests {
         assert!(side_of(&cam, [3.0, 5.0, 0.0]) > 0.5);
         assert!(side_of(&cam, [-3.0, 5.0, 0.0]) < 0.5);
         assert!(cam.project([3.0, -20.0, 0.0]).is_none());
-        assert!(side_of(&cam, [3.0, -20.0, 0.0]) > 0.5, "behind and to the right");
+        assert!(
+            side_of(&cam, [3.0, -20.0, 0.0]) > 0.5,
+            "behind and to the right"
+        );
         assert!(side_of(&cam, [-3.0, -20.0, 0.0]) < 0.5);
     }
 
@@ -934,31 +1256,65 @@ mod tests {
         use crate::core::mock::Call;
         let mut s = Session::new();
         let mut g = MockGame::new();
-        s.on_net(FromNet::Joined { player_id: 1, players: vec![(2, "bot".into())] });
-        s.on_net(FromNet::Clock { offset_us: 0, rtt_us: 1 });
+        s.on_net(FromNet::Joined {
+            player_id: 1,
+            players: vec![(2, "bot".into())],
+            spawn: None,
+        });
+        s.on_net(FromNet::Clock {
+            offset_us: 0,
+            rtt_us: 1,
+        });
         s.on_net(FromNet::Snapshot(vec![(2, 0, at(0.0, 10.0))]));
         s.tick(&mut g, 200_000);
         assert_eq!(s.views.len(), 1);
-        assert!(g.take_calls().iter().all(|c| !matches!(c, Call::PuppetCreate { .. })), "off by default");
+        assert!(
+            g.take_calls()
+                .iter()
+                .all(|c| !matches!(c, Call::PuppetCreate { .. })),
+            "off by default"
+        );
         s.puppets_on = true;
         s.tick(&mut g, 216_000);
         s.tick(&mut g, 232_000);
         let calls = g.take_calls();
-        assert_eq!(calls.iter().filter(|c| matches!(c, Call::PuppetCreate { .. })).count(), 1, "{calls:?}");
-        assert_eq!(calls.iter().filter(|c| matches!(c, Call::PuppetApply { .. })).count(), 2, "{calls:?}");
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|c| matches!(c, Call::PuppetCreate { .. }))
+                .count(),
+            1,
+            "{calls:?}"
+        );
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|c| matches!(c, Call::PuppetApply { .. }))
+                .count(),
+            2,
+            "{calls:?}"
+        );
         assert_eq!(s.puppet_count(), 1);
         s.on_net(FromNet::Event(Event::Leave { id: 2 }));
         s.tick(&mut g, 248_000);
-        assert!(g.take_calls().iter().any(|c| matches!(c, Call::PuppetRemove { .. })));
+        assert!(g
+            .take_calls()
+            .iter()
+            .any(|c| matches!(c, Call::PuppetRemove { .. })));
         assert_eq!(s.puppet_count(), 0);
     }
 
     #[test]
     fn refused_and_closed() {
         let mut s = Session::new();
-        s.on_net(FromNet::Refused { reason: RefuseReason::Password, text: "no".into() });
+        s.on_net(FromNet::Refused {
+            reason: RefuseReason::Password,
+            text: "no".into(),
+        });
         assert_eq!(s.phase, Phase::Refused);
-        assert!(s.status_json("v", None).contains("\"refused\":\"Password: no\""));
+        assert!(s
+            .status_json("v", None)
+            .contains("\"refused\":\"Password: no\""));
         s.on_net(FromNet::Closed);
         assert_eq!(s.phase, Phase::Closed);
     }
@@ -972,43 +1328,133 @@ mod tests {
     fn local_shots_go_out_only_when_joined_and_capped() {
         let shot = ([1.0, 2.0, 3.0], [0.0, 1.0, 0.0], 7u32);
         let mut out = Vec::new();
-        assert_eq!(queue_shots(vec![shot; 3], false, &mut out), 3, "not joined: all dropped");
+        assert_eq!(
+            queue_shots(vec![shot; 3], false, &mut out),
+            3,
+            "not joined: all dropped"
+        );
         assert!(out.is_empty());
         assert_eq!(queue_shots(vec![shot; 2], true, &mut out), 0);
         assert_eq!(out.len(), 2);
         assert!(matches!(out[0], ToNet::Shot { weapon: 7, .. }));
         out.clear();
-        assert_eq!(queue_shots(vec![shot; MAX_SHOTS_PER_TICK + 4], true, &mut out), 4, "backlog over the cap");
+        assert_eq!(
+            queue_shots(vec![shot; MAX_SHOTS_PER_TICK + 4], true, &mut out),
+            4,
+            "backlog over the cap"
+        );
         assert_eq!(out.len(), MAX_SHOTS_PER_TICK);
     }
 
     #[test]
     fn local_hits_go_out_only_when_joined_skip_self_and_are_capped() {
         let mut out = Vec::new();
-        assert_eq!(queue_hits(vec![(2, 30); 3], None, &mut out), 3, "not joined: all dropped");
+        assert_eq!(
+            queue_hits(vec![(2, 30); 3], None, &mut out),
+            3,
+            "not joined: all dropped"
+        );
         assert!(out.is_empty());
-        assert_eq!(queue_hits(vec![(2, 30), (1, 30), (3, 0), (0, 5), (4, 12)], Some(1), &mut out), 3, "self, zero damage, id 0");
-        assert_eq!(out, vec![ToNet::Hit { target: 2, damage: 30 }, ToNet::Hit { target: 4, damage: 12 }]);
+        assert_eq!(
+            queue_hits(
+                vec![(2, 30), (1, 30), (3, 0), (0, 5), (4, 12)],
+                Some(1),
+                &mut out
+            ),
+            3,
+            "self, zero damage, id 0"
+        );
+        assert_eq!(
+            out,
+            vec![
+                ToNet::Hit {
+                    target: 2,
+                    damage: 30
+                },
+                ToNet::Hit {
+                    target: 4,
+                    damage: 12
+                }
+            ]
+        );
         out.clear();
-        assert_eq!(queue_hits(vec![(2, 1); MAX_HITS_PER_TICK + 5], Some(1), &mut out), 5, "backlog over the cap");
+        assert_eq!(
+            queue_hits(vec![(2, 1); MAX_HITS_PER_TICK + 5], Some(1), &mut out),
+            5,
+            "backlog over the cap"
+        );
         assert_eq!(out.len(), MAX_HITS_PER_TICK);
     }
 
     #[test]
     fn hits_on_us_reach_the_game() {
         let mut s = Session::new();
-        s.on_net(FromNet::Joined { player_id: 1, players: vec![(2, "shooter".into())] });
+        s.on_net(FromNet::Joined {
+            player_id: 1,
+            players: vec![(2, "shooter".into())],
+            spawn: None,
+        });
         crate::game::REMOTE_HITS.lock().unwrap().clear();
-        s.on_net(FromNet::Event(Event::Hit { id: 2, target: 1, damage: 40 }));
-        s.on_net(FromNet::Event(Event::Hit { id: 2, target: 1, damage: 25 }));
+        s.on_net(FromNet::Event(Event::Hit {
+            id: 2,
+            target: 1,
+            damage: 40,
+        }));
+        s.on_net(FromNet::Event(Event::Hit {
+            id: 2,
+            target: 1,
+            damage: 25,
+        }));
         assert_eq!((s.hits_taken, s.damage_taken), (2, 65));
         let q: Vec<(u8, u16)> = std::mem::take(&mut *crate::game::REMOTE_HITS.lock().unwrap());
         assert_eq!(q, vec![(2, 40), (2, 25)]);
-        assert!(s.summary().contains("hits sent 0 taken 2 (damage 65) dropped 0"));
+        assert!(s
+            .summary()
+            .contains("hits sent 0 taken 2 (damage 65) dropped 0"));
+    }
+
+    #[test]
+    fn a_saved_spawn_is_applied_once_in_the_world() {
+        use crate::core::mock::Call;
+        let mut s = Session::new();
+        let mut g = MockGame::new();
+        s.on_net(FromNet::Joined {
+            player_id: 1,
+            players: vec![],
+            spawn: Some([5.0, 6.0, 7.0]),
+        });
+        s.tick(&mut g, 100_000);
+        assert!(g
+            .take_calls()
+            .iter()
+            .any(|c| matches!(c, Call::Teleport { pos } if *pos == [5.0, 6.0, 7.0])));
+        // Once: the next tick must not move the player again.
+        s.tick(&mut g, 116_000);
+        assert!(!g
+            .take_calls()
+            .iter()
+            .any(|c| matches!(c, Call::Teleport { .. })));
+        // Outside the world it waits, and joins without a saved place do nothing.
+        let mut s = Session::new();
+        let mut l = MockGame::loading();
+        s.on_net(FromNet::Joined {
+            player_id: 1,
+            players: vec![],
+            spawn: Some([1.0, 2.0, 3.0]),
+        });
+        s.tick(&mut l, 100_000);
+        assert!(!l
+            .take_calls()
+            .iter()
+            .any(|c| matches!(c, Call::Teleport { .. })));
     }
 
     fn car(key: u16) -> AmbientEntity {
-        AmbientEntity { key, rot: [0.0, 0.0, 0.0, 1.0], ..Default::default() }
+        AmbientEntity {
+            key,
+            rot: [0.0, 0.0, 0.0, 1.0],
+            ..Default::default()
+        }
     }
 
     /// B111: the ambient outfit queues are process-wide statics; tests that touch them take turns.
@@ -1021,22 +1467,50 @@ mod tests {
         let mut s = Session::new();
         s.ambient.on = true;
         let mut g = MockGame::new();
-        s.on_net(FromNet::Joined { player_id: 1, players: vec![] });
+        s.on_net(FromNet::Joined {
+            player_id: 1,
+            players: vec![],
+            spawn: None,
+        });
         s.on_net(FromNet::Event(Event::AmbientHost { id: 1 }));
-        crate::game::AMBIENT_OUTFITS_OUT.lock().unwrap().extend((0..10u16).map(|k| (k, vec![[k as u32, 0]])));
-        let sent = |out: &[ToNet]| out.iter().filter(|m| matches!(m, ToNet::AmbientOutfit { .. })).count();
-        assert_eq!(sent(&s.tick(&mut g, 10_000)), MAX_AMBIENT_OUTFITS_PER_TICK, "a few per tick");
+        crate::game::AMBIENT_OUTFITS_OUT
+            .lock()
+            .unwrap()
+            .extend((0..10u16).map(|k| (k, vec![[k as u32, 0]])));
+        let sent = |out: &[ToNet]| {
+            out.iter()
+                .filter(|m| matches!(m, ToNet::AmbientOutfit { .. }))
+                .count()
+        };
+        assert_eq!(
+            sent(&s.tick(&mut g, 10_000)),
+            MAX_AMBIENT_OUTFITS_PER_TICK,
+            "a few per tick"
+        );
         assert_eq!(sent(&s.tick(&mut g, 20_000)), 2, "then the rest");
         // #2 takes over, and its first outfits arrive in the same batch as the AmbientHost event.
         s.on_net(FromNet::Event(Event::AmbientHost { id: 2 }));
-        s.on_net(FromNet::Event(Event::AmbientOutfit { key: 7, items: vec![[1, 2]] }));
-        crate::game::AMBIENT_OUTFITS_IN.lock().unwrap().insert(99, vec![]); // stale, from host #1's time
+        s.on_net(FromNet::Event(Event::AmbientOutfit {
+            key: 7,
+            items: vec![[1, 2]],
+        }));
+        crate::game::AMBIENT_OUTFITS_IN
+            .lock()
+            .unwrap()
+            .insert(99, vec![]); // stale, from host #1's time
         s.tick(&mut g, 30_000);
         let inn = crate::game::AMBIENT_OUTFITS_IN.lock().unwrap().clone();
         assert_eq!(inn.get(&7), Some(&vec![[1, 2]]), "{inn:?}");
-        assert!(s.summary().contains("ped outfits sent 10 received 1"), "{}", s.summary());
+        assert!(
+            s.summary().contains("ped outfits sent 10 received 1"),
+            "{}",
+            s.summary()
+        );
         // Not the host: our game's captures aren't sent.
-        crate::game::AMBIENT_OUTFITS_OUT.lock().unwrap().push((3, vec![]));
+        crate::game::AMBIENT_OUTFITS_OUT
+            .lock()
+            .unwrap()
+            .push((3, vec![]));
         assert_eq!(sent(&s.tick(&mut g, 40_000)), 0);
         crate::game::AMBIENT_OUTFITS_OUT.lock().unwrap().clear();
         crate::game::AMBIENT_OUTFITS_IN.lock().unwrap().clear();
@@ -1050,11 +1524,30 @@ mod tests {
         s.ambient.on = true;
         let mut g = MockGame::new();
         g.ambient = (0..MAX_AMBIENT_REPORT as u16 + 24).map(car).collect();
-        assert!(!s.tick(&mut g, 0).iter().any(|m| matches!(m, ToNet::AmbientOffer(_))), "not joined yet");
-        s.on_net(FromNet::Joined { player_id: 1, players: vec![] });
+        assert!(
+            !s.tick(&mut g, 0)
+                .iter()
+                .any(|m| matches!(m, ToNet::AmbientOffer(_))),
+            "not joined yet"
+        );
+        s.on_net(FromNet::Joined {
+            player_id: 1,
+            players: vec![],
+            spawn: None,
+        });
         let out = s.tick(&mut g, 10_000);
-        assert_eq!(out.iter().filter(|m| matches!(m, ToNet::AmbientOffer(true))).count(), 1);
-        assert!(!s.tick(&mut g, 20_000).iter().any(|m| matches!(m, ToNet::AmbientOffer(_))), "once per join");
+        assert_eq!(
+            out.iter()
+                .filter(|m| matches!(m, ToNet::AmbientOffer(true)))
+                .count(),
+            1
+        );
+        assert!(
+            !s.tick(&mut g, 20_000)
+                .iter()
+                .any(|m| matches!(m, ToNet::AmbientOffer(_))),
+            "once per join"
+        );
         // The server picks us.
         s.on_net(FromNet::Event(Event::AmbientHost { id: 1 }));
         let mut reports = 0;
@@ -1067,19 +1560,35 @@ mod tests {
             }
         }
         assert_eq!(reports, 9, "every 100 ms, on a 16 ms tick: 9 in 1 s");
-        assert!(g.calls.contains(&Call::AmbientHost { host: 1, is_me: true }));
+        assert!(g.calls.contains(&Call::AmbientHost {
+            host: 1,
+            is_me: true
+        }));
         // Handover to #2: we stop reporting and pass #2's relays to the game.
         s.on_net(FromNet::Event(Event::AmbientHost { id: 2 }));
-        s.on_net(FromNet::Ambient { server_time_us: 5, entities: vec![car(1), car(2)] });
+        s.on_net(FromNet::Ambient {
+            server_time_us: 5,
+            entities: vec![car(1), car(2)],
+        });
         let out = s.tick(&mut g, 2_000_000);
         assert!(!out.iter().any(|m| matches!(m, ToNet::Ambient(_))));
-        assert!(g.calls.contains(&Call::AmbientHost { host: 2, is_me: false }));
+        assert!(g.calls.contains(&Call::AmbientHost {
+            host: 2,
+            is_me: false
+        }));
         assert_eq!(g.ambient_seen.len(), 2);
         // A new session: offer again, host unknown until the server says.
-        s.on_net(FromNet::Joined { player_id: 3, players: vec![] });
+        s.on_net(FromNet::Joined {
+            player_id: 3,
+            players: vec![],
+            spawn: None,
+        });
         let out = s.tick(&mut g, 2_100_000);
         assert!(out.iter().any(|m| matches!(m, ToNet::AmbientOffer(true))));
-        assert!(g.calls.ends_with(&[Call::AmbientHost { host: 0, is_me: false }]));
+        assert!(g.calls.ends_with(&[Call::AmbientHost {
+            host: 0,
+            is_me: false
+        }]));
     }
 
     #[test]
@@ -1087,11 +1596,21 @@ mod tests {
         let mut s = Session::new();
         let mut g = MockGame::new();
         g.ambient = vec![car(1)];
-        s.on_net(FromNet::Joined { player_id: 1, players: vec![] });
+        s.on_net(FromNet::Joined {
+            player_id: 1,
+            players: vec![],
+            spawn: None,
+        });
         s.on_net(FromNet::Event(Event::AmbientHost { id: 1 }));
-        s.on_net(FromNet::Ambient { server_time_us: 1, entities: vec![car(2)] });
+        s.on_net(FromNet::Ambient {
+            server_time_us: 1,
+            entities: vec![car(2)],
+        });
         for t in (0..1_000_000).step_by(16_000) {
-            assert!(!s.tick(&mut g, t).iter().any(|m| matches!(m, ToNet::Ambient(_) | ToNet::AmbientOffer(_))));
+            assert!(!s
+                .tick(&mut g, t)
+                .iter()
+                .any(|m| matches!(m, ToNet::Ambient(_) | ToNet::AmbientOffer(_))));
         }
         assert!(g.ambient_seen.is_empty());
     }

@@ -2,7 +2,10 @@
 //! events). No I/O and no clock: the caller passes times in µs and sends the packets it returns.
 //! Shared by revived-bot and the client DLL's net thread.
 
-use revived_proto::{password_hash, AmbientEntity, Event, Header, Message, Packet, PlayerState, RefuseReason, SnapshotEntry, MAX_AMBIENT_PER_MSG};
+use revived_proto::{
+    password_hash, AmbientEntity, Event, Header, Message, Packet, PlayerState, RefuseReason,
+    SnapshotEntry, MAX_AMBIENT_PER_MSG,
+};
 
 use crate::{ClockSync, Connection};
 
@@ -27,8 +30,13 @@ pub struct ClientConfig {
 #[derive(Clone, Debug, PartialEq)]
 pub enum LinkState {
     Connecting,
-    Joined { player_id: u8 },
-    Refused { reason: RefuseReason, text: String },
+    Joined {
+        player_id: u8,
+    },
+    Refused {
+        reason: RefuseReason,
+        text: String,
+    },
     /// Server said Bye, or went silent for `SERVER_TIMEOUT_US`.
     Closed,
 }
@@ -36,17 +44,40 @@ pub enum LinkState {
 /// What the caller should act on after `receive` or `poll`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum LinkEvent {
-    Joined { player_id: u8, players: Vec<(u8, String)> },
-    Refused { reason: RefuseReason, text: String },
+    Joined {
+        player_id: u8,
+        players: Vec<(u8, String)>,
+        /// B125: the saved place the server wants us to spawn at, if any.
+        spawn: Option<[f64; 3]>,
+    },
+    Refused {
+        reason: RefuseReason,
+        text: String,
+    },
+    /// B125: the server uses accounts; the caller shows the login window and sends [`ClientLink::auth`].
+    AuthNeeded {
+        text: String,
+    },
+    /// B125: the answer to a login/registration. On `ok` a Hello goes out at once.
+    AuthResult {
+        ok: bool,
+        text: String,
+    },
     /// Other players' states. The server splits one tick into batches of up to 7 players, so a
     /// snapshot can be passed on out of order: each entry is kept only if it is newer
     /// (`server_time_us`) than anything already passed on for that player (B97). Per player, times
     /// only go forward.
-    Snapshot { server_time_us: u64, players: Vec<SnapshotEntry> },
+    Snapshot {
+        server_time_us: u64,
+        players: Vec<SnapshotEntry>,
+    },
     Event(Event),
     /// B99: the ambient host's vehicles and peds near us, one message of a relay (a relay can take
     /// several). Messages from an older relay than one already passed on are dropped.
-    Ambient { server_time_us: u64, entities: Vec<AmbientEntity> },
+    Ambient {
+        server_time_us: u64,
+        entities: Vec<AmbientEntity>,
+    },
     Closed,
 }
 
@@ -122,15 +153,25 @@ impl ClientLink {
         let heard = self.last_heard_us.unwrap_or(started);
         let mut out = Vec::new();
         match self.state {
-            LinkState::Connecting | LinkState::Joined { .. } if now_us.saturating_sub(heard) > SERVER_TIMEOUT_US => {
+            LinkState::Connecting | LinkState::Joined { .. }
+                if now_us.saturating_sub(heard) > SERVER_TIMEOUT_US =>
+            {
                 self.state = LinkState::Closed;
                 return (out, Some(LinkEvent::Closed));
             }
-            LinkState::Connecting if self.last_hello_us.is_none_or(|t| now_us.saturating_sub(t) >= HELLO_RESEND_US) => {
+            LinkState::Connecting
+                if self
+                    .last_hello_us
+                    .is_none_or(|t| now_us.saturating_sub(t) >= HELLO_RESEND_US) =>
+            {
                 self.last_hello_us = Some(now_us);
                 out.push(self.hello());
             }
-            LinkState::Joined { .. } if self.last_ping_us.is_none_or(|t| now_us.saturating_sub(t) >= PING_EVERY_US) => {
+            LinkState::Joined { .. }
+                if self
+                    .last_ping_us
+                    .is_none_or(|t| now_us.saturating_sub(t) >= PING_EVERY_US) =>
+            {
                 self.last_ping_us = Some(now_us);
                 out.push(self.conn.build(Message::Ping { t0: now_us }));
             }
@@ -142,7 +183,10 @@ impl ClientLink {
     /// The local player's state, to send at the tick rate. `None` until joined.
     pub fn send_state(&mut self, state: PlayerState, now_us: u64) -> Option<Packet> {
         self.player_id()?;
-        Some(self.conn.build(Message::State { client_time_us: now_us, state }))
+        Some(self.conn.build(Message::State {
+            client_time_us: now_us,
+            state,
+        }))
     }
 
     /// B99: our ambient entities as host, split into messages of [`MAX_AMBIENT_PER_MSG`]. Empty until
@@ -153,7 +197,12 @@ impl ClientLink {
         }
         entities
             .chunks(MAX_AMBIENT_PER_MSG)
-            .map(|c| self.conn.build(Message::Ambient { time_us: now_us, entities: c.to_vec() }))
+            .map(|c| {
+                self.conn.build(Message::Ambient {
+                    time_us: now_us,
+                    entities: c.to_vec(),
+                })
+            })
             .collect()
     }
 
@@ -162,9 +211,23 @@ impl ClientLink {
         self.conn.send_event(ev);
     }
 
+    /// B125: sends an account login or registration, before joining (the server answers with
+    /// [`Message::AuthResult`]). No session yet, so it is a bare packet like Hello.
+    pub fn auth(&self, username: &str, password: &str, register: bool) -> Packet {
+        raw(Message::Auth {
+            username: username.to_string(),
+            password: password.to_string(),
+            register,
+        })
+    }
+
     /// A Bye to send when leaving. The link is closed afterwards.
     pub fn bye(&mut self) -> Packet {
-        let p = if self.player_id().is_some() { self.conn.build(Message::Bye { reason: 0 }) } else { raw(Message::Bye { reason: 0 }) };
+        let p = if self.player_id().is_some() {
+            self.conn.build(Message::Bye { reason: 0 })
+        } else {
+            raw(Message::Bye { reason: 0 })
+        };
         self.state = LinkState::Closed;
         p
     }
@@ -175,7 +238,10 @@ impl ClientLink {
     /// thread is already gone. `None` until joined.
     pub fn parting_bye(&self) -> Option<Packet> {
         self.player_id()?;
-        Some(self.conn.build_detached(Message::Bye { reason: 0 }, PARTING_AHEAD))
+        Some(
+            self.conn
+                .build_detached(Message::Bye { reason: 0 }, PARTING_AHEAD),
+        )
     }
 
     /// Takes in a packet from the server. Returns what happened and packets to send right away.
@@ -190,21 +256,57 @@ impl ClientLink {
                 out.push(self.hello());
             }
             (LinkState::Connecting, Message::Refuse { reason, text }) => {
-                self.state = LinkState::Refused { reason, text: text.clone() };
+                self.state = LinkState::Refused {
+                    reason,
+                    text: text.clone(),
+                };
                 evs.push(LinkEvent::Refused { reason, text });
+            }
+            // B125: accounts. The caller shows the login window; the Hello keeps resending,
+            // which is harmless (the server answers AuthNeeded again).
+            (LinkState::Connecting, Message::AuthNeeded { text }) => {
+                self.last_heard_us = Some(now_us);
+                evs.push(LinkEvent::AuthNeeded { text });
+            }
+            (LinkState::Connecting, Message::AuthResult { ok, text }) => {
+                self.last_heard_us = Some(now_us);
+                if ok {
+                    // Join without waiting for the next Hello resend (up to 500 ms).
+                    self.last_hello_us = Some(now_us);
+                    out.push(self.hello());
+                }
+                evs.push(LinkEvent::AuthResult { ok, text });
             }
             // A Welcome while joined with a different session: the server started over (it took
             // a late Hello for a restart). Start over with it.
-            (LinkState::Connecting, Message::Welcome { player_id, players, .. })
-            | (LinkState::Joined { .. }, Message::Welcome { player_id, players, .. })
-                if p.header.session != self.conn.session || self.state == LinkState::Connecting =>
-            {
+            (
+                LinkState::Connecting,
+                Message::Welcome {
+                    player_id,
+                    players,
+                    spawn,
+                    ..
+                },
+            )
+            | (
+                LinkState::Joined { .. },
+                Message::Welcome {
+                    player_id,
+                    players,
+                    spawn,
+                    ..
+                },
+            ) if p.header.session != self.conn.session || self.state == LinkState::Connecting => {
                 self.last_heard_us = Some(now_us);
                 // The server starts a fresh Connection for us at Welcome; so do we.
                 self.conn = Connection::new(p.header.session);
                 self.peer_time = [None; 256];
                 self.state = LinkState::Joined { player_id };
-                evs.push(LinkEvent::Joined { player_id, players });
+                evs.push(LinkEvent::Joined {
+                    player_id,
+                    players,
+                    spawn,
+                });
                 self.last_ping_us = Some(now_us);
                 out.push(self.conn.build(Message::Ping { t0: now_us }));
             }
@@ -214,13 +316,22 @@ impl ClientLink {
                 }
                 // Same-session Welcome resent after we joined (our first packets were lost): it
                 // goes through `receive` like any packet and is otherwise ignored.
-                let pkt = Packet { header: p.header, events: p.events, msg };
-                let Some(r) = self.conn.receive(pkt) else { return (out, evs) };
+                let pkt = Packet {
+                    header: p.header,
+                    events: p.events,
+                    msg,
+                };
+                let Some(r) = self.conn.receive(pkt) else {
+                    return (out, evs);
+                };
                 self.last_heard_us = Some(now_us);
                 evs.extend(r.events.into_iter().map(LinkEvent::Event));
                 match r.msg {
                     Message::Pong { t0, t1 } => self.clock.add(t0, t1, now_us),
-                    Message::Snapshot { server_time_us, players } => {
+                    Message::Snapshot {
+                        server_time_us,
+                        players,
+                    } => {
                         // Not "newest packet only": a late batch of the same (or an older) tick
                         // still carries the newest state of the players in it (B97).
                         let fresh: Vec<SnapshotEntry> = players
@@ -236,13 +347,19 @@ impl ClientLink {
                             .collect();
                         // An empty snapshot (nobody else on) only from the newest packet, as before.
                         if !fresh.is_empty() || r.newest {
-                            evs.push(LinkEvent::Snapshot { server_time_us, players: fresh });
+                            evs.push(LinkEvent::Snapshot {
+                                server_time_us,
+                                players: fresh,
+                            });
                         }
                     }
                     Message::Ambient { time_us, entities } => {
                         if self.ambient_time.is_none_or(|t| time_us >= t) {
                             self.ambient_time = Some(time_us);
-                            evs.push(LinkEvent::Ambient { server_time_us: time_us, entities });
+                            evs.push(LinkEvent::Ambient {
+                                server_time_us: time_us,
+                                entities,
+                            });
                         }
                     }
                     Message::Bye { .. } => {
@@ -263,5 +380,9 @@ impl ClientLink {
 pub const PARTING_AHEAD: u16 = 4096;
 
 pub fn raw(msg: Message) -> Packet {
-    Packet { header: Header::default(), events: Vec::new(), msg }
+    Packet {
+        header: Header::default(),
+        events: Vec::new(),
+        msg,
+    }
 }

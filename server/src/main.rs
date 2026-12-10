@@ -15,12 +15,15 @@ use revived_net::Socket;
 use revived_server::record::{Rec, Recorder};
 use revived_server::{Config, LogLine, Server, TICK_US};
 
-const USAGE: &str = "usage: revived-server [--config FILE] [--port N] [--bind ADDR] [--password PW] [--ambient] [--record DIR]";
+const USAGE: &str = "usage: revived-server [--config FILE] [--port N] [--bind ADDR] [--password PW] [--ambient] [--record DIR] [--database URL]";
 
 static STOP: AtomicBool = AtomicBool::new(false);
 
 fn version() -> [u16; 3] {
-    let v: Vec<u16> = env!("CARGO_PKG_VERSION").split('.').map(|x| x.parse().unwrap_or(0)).collect();
+    let v: Vec<u16> = env!("CARGO_PKG_VERSION")
+        .split('.')
+        .map(|x| x.parse().unwrap_or(0))
+        .collect();
     [v[0], v[1], v[2]]
 }
 
@@ -30,7 +33,11 @@ fn load_config(args: &[String]) -> Result<Config, String> {
     let mut i = 0;
     while i < args.len() {
         let flag = args[i].as_str();
-        let val = || args.get(i + 1).map(|s| s.as_str()).ok_or(format!("{flag} needs a value\n{USAGE}"));
+        let val = || {
+            args.get(i + 1)
+                .map(|s| s.as_str())
+                .ok_or(format!("{flag} needs a value\n{USAGE}"))
+        };
         match flag {
             "--config" => path = Some(val()?.to_string()),
             // B99: switch ambient sync on (takes no value).
@@ -39,7 +46,9 @@ fn load_config(args: &[String]) -> Result<Config, String> {
                 i += 1;
                 continue;
             }
-            "--port" | "--bind" | "--password" | "--record" => over.push((flag, val()?)),
+            "--port" | "--bind" | "--password" | "--record" | "--database" => {
+                over.push((flag, val()?))
+            }
             "-h" | "--help" => return Err(USAGE.into()),
             _ => return Err(format!("unknown argument {flag:?}\n{USAGE}")),
         }
@@ -57,10 +66,15 @@ fn load_config(args: &[String]) -> Result<Config, String> {
     };
     for (flag, v) in over {
         match flag {
-            "--port" => cfg.port = v.parse().map_err(|_| format!("--port: {v:?} is not a port"))?,
+            "--port" => {
+                cfg.port = v
+                    .parse()
+                    .map_err(|_| format!("--port: {v:?} is not a port"))?
+            }
             "--bind" => cfg.bind = v.to_string(),
             "--password" => cfg.password = v.to_string(),
             "--record" => cfg.record = v.to_string(),
+            "--database" => cfg.database = v.to_string(),
             "--ambient" => cfg.ambient = true,
             _ => unreachable!(),
         }
@@ -106,14 +120,40 @@ fn main() -> ExitCode {
         }
     };
     if let Some(r) = &rec {
-        log(format!("recording every player's path into {} (B107)", r.dir.display()));
+        log(format!(
+            "recording every player's path into {} (B107)",
+            r.dir.display()
+        ));
     }
+    // B125: accounts (login window, saved position) when a database is configured, by
+    // `database = "..."` in the config or `REVIVED_DATABASE_URL` in the environment. A server
+    // meant to have accounts must not silently run without them, so a bad database stops it.
+    let database = if cfg.database.trim().is_empty() {
+        std::env::var("REVIVED_DATABASE_URL").unwrap_or_default()
+    } else {
+        cfg.database.clone()
+    };
     let mut server = Server::new(cfg, version());
+    if !database.trim().is_empty() {
+        match revived_server::accounts::Accounts::connect(&database) {
+            Ok(accounts) => {
+                server.set_accounts(accounts);
+                log("accounts on (B125): players log in or register; positions are saved".into());
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                return ExitCode::from(1);
+            }
+        }
+    }
     let send = |sock: &Socket, out: Vec<(revived_net::proto::Packet, SocketAddr)>| {
         for (p, to) in out {
             if let Err(e) = sock.send(&p, to) {
                 // Over-size or a dead address: worth a line, never fatal.
-                println!("[{:9.3}] send to {to} failed: {e}", start.elapsed().as_secs_f64());
+                println!(
+                    "[{:9.3}] send to {to} failed: {e}",
+                    start.elapsed().as_secs_f64()
+                );
             }
         }
     };
@@ -153,10 +193,17 @@ fn main() -> ExitCode {
             log(match l {
                 LogLine::Joined { id, name, addr } => format!("join  #{id} {name:?} from {addr}"),
                 LogLine::Left { id, name, why } => format!("leave #{id} {name:?} ({why})"),
-                LogLine::Refused { addr, reason, text } => format!("refused {addr}: {reason:?}: {text}"),
+                LogLine::Refused { addr, reason, text } => {
+                    format!("refused {addr}: {reason:?}: {text}")
+                }
+                LogLine::Notice { text } => text,
                 LogLine::Chat { id, text } => format!("chat  #{id}: {text}"),
-                LogLine::AmbientSource { id, source } if id == source => format!("world #{id} hosts its own area"),
-                LogLine::AmbientSource { id, source: 0 } => format!("world #{id} has no host in reach"),
+                LogLine::AmbientSource { id, source } if id == source => {
+                    format!("world #{id} hosts its own area")
+                }
+                LogLine::AmbientSource { id, source: 0 } => {
+                    format!("world #{id} has no host in reach")
+                }
                 LogLine::AmbientSource { id, source } => format!("world #{id} follows #{source}"),
             });
         }
@@ -190,10 +237,18 @@ impl Recording {
             return Ok(None);
         }
         // A folder per run, so a restart never overwrites an earlier recording.
-        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
         let dir = std::path::Path::new(dir).join(format!("session-{stamp}"));
-        std::fs::create_dir_all(&dir).map_err(|e| format!("can't create recording folder {}: {e}", dir.display()))?;
-        Ok(Some(Self { dir, rec: Recorder::new(now_us, env!("CARGO_PKG_VERSION")), files: Default::default() }))
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| format!("can't create recording folder {}: {e}", dir.display()))?;
+        Ok(Some(Self {
+            dir,
+            rec: Recorder::new(now_us, env!("CARGO_PKG_VERSION")),
+            files: Default::default(),
+        }))
     }
 
     fn write(&mut self, recs: Vec<Rec>) -> std::io::Result<()> {
@@ -224,7 +279,11 @@ impl Recording {
 fn stdin_quit() -> std::io::Result<()> {
     std::thread::Builder::new().name("stdin".into()).spawn(|| {
         let mut line = String::new();
-        while std::io::stdin().read_line(&mut line).map(|n| n > 0).unwrap_or(false) {
+        while std::io::stdin()
+            .read_line(&mut line)
+            .map(|n| n > 0)
+            .unwrap_or(false)
+        {
             if line.trim() == "quit" {
                 STOP.store(true, Ordering::Relaxed);
                 return;

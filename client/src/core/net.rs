@@ -29,7 +29,11 @@ pub fn run(
     log: impl Fn(String),
 ) {
     let now = || epoch.elapsed().as_micros() as u64;
-    let bind = if server.is_ipv6() { "[::]:0" } else { "0.0.0.0:0" };
+    let bind = if server.is_ipv6() {
+        "[::]:0"
+    } else {
+        "0.0.0.0:0"
+    };
     let mut sock = match Socket::bind(bind) {
         Ok(s) => s,
         Err(e) => {
@@ -82,19 +86,45 @@ pub fn run(
         let mut closed = false;
         for e in events {
             let m = match e {
-                LinkEvent::Joined { player_id, players } => FromNet::Joined { player_id, players },
+                LinkEvent::Joined {
+                    player_id,
+                    players,
+                    spawn,
+                } => FromNet::Joined {
+                    player_id,
+                    players,
+                    spawn,
+                },
                 LinkEvent::Refused { reason, text } => {
                     closed = true;
                     FromNet::Refused { reason, text }
                 }
-                LinkEvent::Snapshot { server_time_us, players } => FromNet::Snapshot(
+                // B125: the account window is the overlay's; the session passes these on.
+                LinkEvent::AuthNeeded { text } => FromNet::AuthNeeded { text },
+                LinkEvent::AuthResult { ok, text } => FromNet::AuthResult { ok, text },
+                LinkEvent::Snapshot {
+                    server_time_us,
+                    players,
+                } => FromNet::Snapshot(
                     players
                         .into_iter()
-                        .map(|p| (p.id, server_time_us.saturating_sub(p.age_ms as u64 * 1000), p.state))
+                        .map(|p| {
+                            (
+                                p.id,
+                                server_time_us.saturating_sub(p.age_ms as u64 * 1000),
+                                p.state,
+                            )
+                        })
                         .collect(),
                 ),
                 LinkEvent::Event(ev) => FromNet::Event(ev),
-                LinkEvent::Ambient { server_time_us, entities } => FromNet::Ambient { server_time_us, entities },
+                LinkEvent::Ambient {
+                    server_time_us,
+                    entities,
+                } => FromNet::Ambient {
+                    server_time_us,
+                    entities,
+                },
                 LinkEvent::Closed => {
                     closed = true;
                     FromNet::Closed
@@ -110,7 +140,10 @@ pub fn run(
         if let Some(b) = link.clock().best() {
             if last_clock != Some((b.offset_us, b.rtt_us)) {
                 last_clock = Some((b.offset_us, b.rtt_us));
-                let _ = to_tick.send(FromNet::Clock { offset_us: b.offset_us, rtt_us: b.rtt_us });
+                let _ = to_tick.send(FromNet::Clock {
+                    offset_us: b.offset_us,
+                    rtt_us: b.rtt_us,
+                });
             }
         }
         if closed {
@@ -138,18 +171,76 @@ pub fn run(
                     }
                 }
                 Ok(ToNet::Chat(text)) => link.send_event(Event::Chat { id: 0, text }),
+                // B125: a login or registration typed into the account window.
+                Ok(ToNet::Auth {
+                    username,
+                    password,
+                    register,
+                }) => {
+                    let p = link.auth(&username, &password, register);
+                    send(&sock, &p);
+                }
                 Ok(ToNet::Outfit(items)) => link.send_event(Event::Outfit { id: 0, items }),
-                Ok(ToNet::Shot { origin, dir, weapon }) => link.send_event(Event::Shot { id: 0, origin, dir, weapon }),
-                Ok(ToNet::Hit { target, damage }) => link.send_event(Event::Hit { id: 0, target, damage }),
+                Ok(ToNet::Shot {
+                    origin,
+                    dir,
+                    weapon,
+                }) => link.send_event(Event::Shot {
+                    id: 0,
+                    origin,
+                    dir,
+                    weapon,
+                }),
+                Ok(ToNet::Hit { target, damage }) => link.send_event(Event::Hit {
+                    id: 0,
+                    target,
+                    damage,
+                }),
                 Ok(ToNet::AmbientOffer(on)) => link.send_event(Event::AmbientOffer { on }),
-                Ok(ToNet::AmbientOutfit { key, items }) => link.send_event(Event::AmbientOutfit { key, items }),
-                Ok(ToNet::AmbientKill { key, how }) => link.send_event(Event::AmbientKill { key, how }),
-                Ok(ToNet::WorldWeather { prev, next, blend }) => link.send_event(Event::WorldWeather { prev, next, blend }),
-                Ok(ToNet::AmbientCombat { key, weapon, target, flags, shots }) => link.send_event(Event::AmbientCombat { key, weapon, target, flags, shots }),
+                Ok(ToNet::AmbientOutfit { key, items }) => {
+                    link.send_event(Event::AmbientOutfit { key, items })
+                }
+                Ok(ToNet::AmbientKill { key, how }) => {
+                    link.send_event(Event::AmbientKill { key, how })
+                }
+                Ok(ToNet::WorldWeather { prev, next, blend }) => {
+                    link.send_event(Event::WorldWeather { prev, next, blend })
+                }
+                Ok(ToNet::AmbientCombat {
+                    key,
+                    weapon,
+                    target,
+                    flags,
+                    shots,
+                }) => link.send_event(Event::AmbientCombat {
+                    key,
+                    weapon,
+                    target,
+                    flags,
+                    shots,
+                }),
                 Ok(ToNet::Wanted(level)) => link.send_event(Event::Wanted { id: 0, level }),
-                Ok(ToNet::WorldObject { model, pos, state }) => link.send_event(Event::WorldObject { id: 0, model, pos, state }),
-                Ok(ToNet::VehicleLook { key, items }) => link.send_event(Event::VehicleLook { id: 0, key, items }),
-                Ok(ToNet::VehicleStatus { key, bits }) => link.send_event(Event::VehicleStatus { id: 0, key, doors_open: bits[0], doors_broken: bits[1], tyres: bits[2], windows: bits[3], body: bits[4], engine: bits[5] }),
+                Ok(ToNet::WorldObject { model, pos, state }) => {
+                    link.send_event(Event::WorldObject {
+                        id: 0,
+                        model,
+                        pos,
+                        state,
+                    })
+                }
+                Ok(ToNet::VehicleLook { key, items }) => {
+                    link.send_event(Event::VehicleLook { id: 0, key, items })
+                }
+                Ok(ToNet::VehicleStatus { key, bits }) => link.send_event(Event::VehicleStatus {
+                    id: 0,
+                    key,
+                    doors_open: bits[0],
+                    doors_broken: bits[1],
+                    tyres: bits[2],
+                    windows: bits[3],
+                    body: bits[4],
+                    engine: bits[5],
+                }),
                 Ok(ToNet::Ambient(entities)) => {
                     for p in link.send_ambient(&entities, now()) {
                         send(&sock, &p);
@@ -207,30 +298,54 @@ mod tests {
             max_seen
         });
         let epoch = Instant::now();
-        let cfg = |name: &str| ClientConfig { name: name.into(), password: String::new(), version: [0, 0, 1], exe_sha256: [0; 32] };
+        let cfg = |name: &str| ClientConfig {
+            name: name.into(),
+            password: String::new(),
+            version: [0, 0, 1],
+            exe_sha256: [0; 32],
+        };
         // The "bot": a second net thread whose tick side sends a fixed state 10 m ahead of the mock player.
         let (bot_in_tx, _bot_in_rx) = channel();
         let (bot_out_tx, bot_out_rx) = channel();
         let bstop = stop.clone();
-        let bot = std::thread::spawn(move || run(addr, cfg("bot"), epoch, bot_in_tx, bot_out_rx, bstop, false, |_| {}));
+        let bot = std::thread::spawn(move || {
+            run(
+                addr,
+                cfg("bot"),
+                epoch,
+                bot_in_tx,
+                bot_out_rx,
+                bstop,
+                false,
+                |_| {},
+            )
+        });
         // Our client.
         let (in_tx, in_rx) = channel();
         let (out_tx, out_rx) = channel();
         let nstop = stop.clone();
-        let net = std::thread::spawn(move || run(addr, cfg("me"), epoch, in_tx, out_rx, nstop, false, |_| {}));
+        let net = std::thread::spawn(move || {
+            run(addr, cfg("me"), epoch, in_tx, out_rx, nstop, false, |_| {})
+        });
         let mut s = Session::new();
         let mut g = MockGame::new();
         let mut seen = false;
         for _ in 0..300 {
             std::thread::sleep(Duration::from_millis(10));
-            let _ = bot_out_tx.send(ToNet::State(PlayerState { pos: [0.0, 10.0, 0.0], ..Default::default() }));
+            let _ = bot_out_tx.send(ToNet::State(PlayerState {
+                pos: [0.0, 10.0, 0.0],
+                ..Default::default()
+            }));
             while let Ok(m) = in_rx.try_recv() {
                 s.on_net(m);
             }
             for m in s.tick(&mut g, epoch.elapsed().as_micros() as u64) {
                 out_tx.send(m).unwrap();
             }
-            if s.views.iter().any(|v| v.name == "bot" && v.screen.is_some_and(|p| (p[0] - 0.5).abs() < 0.01)) {
+            if s.views
+                .iter()
+                .any(|v| v.name == "bot" && v.screen.is_some_and(|p| (p[0] - 0.5).abs() < 0.01))
+            {
                 seen = true;
                 break;
             }
@@ -250,7 +365,9 @@ mod tests {
     /// Leave right away instead of after the server's 10 s timeout.
     #[test]
     fn the_parting_bye_from_detach_makes_the_server_send_leave() {
-        let _l = crate::core::parting::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _l = crate::core::parting::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         crate::core::parting::disarm();
         let mut srv_sock = Socket::bind("127.0.0.1:0").unwrap();
         let addr = srv_sock.local_addr().unwrap();
@@ -284,21 +401,51 @@ mod tests {
             left
         });
         let epoch = Instant::now();
-        let cfg = |name: &str| ClientConfig { name: name.into(), password: String::new(), version: [0, 0, 1], exe_sha256: [0; 32] };
+        let cfg = |name: &str| ClientConfig {
+            name: name.into(),
+            password: String::new(),
+            version: [0, 0, 1],
+            exe_sha256: [0; 32],
+        };
         let (other_tx, other_rx) = channel();
         let (_other_out, other_out_rx) = channel::<ToNet>();
         let ostop = stop.clone();
-        let other = std::thread::spawn(move || run(addr, cfg("other"), epoch, other_tx, other_out_rx, ostop, false, |_| {}));
+        let other = std::thread::spawn(move || {
+            run(
+                addr,
+                cfg("other"),
+                epoch,
+                other_tx,
+                other_out_rx,
+                ostop,
+                false,
+                |_| {},
+            )
+        });
         let (me_tx, _me_rx) = channel();
         let (me_out, me_out_rx) = channel::<ToNet>();
         let mstop = stop.clone();
-        let me = std::thread::spawn(move || run(addr, cfg("me"), epoch, me_tx, me_out_rx, mstop, true, |_| {}));
+        let me = std::thread::spawn(move || {
+            run(
+                addr,
+                cfg("me"),
+                epoch,
+                me_tx,
+                me_out_rx,
+                mstop,
+                true,
+                |_| {},
+            )
+        });
         let wait = Instant::now();
         while !crate::core::parting::is_armed() && wait.elapsed() < Duration::from_secs(3) {
             let _ = me_out.send(ToNet::State(PlayerState::default()));
             std::thread::sleep(Duration::from_millis(20));
         }
-        assert!(crate::core::parting::is_armed(), "the net thread never armed a parting Bye");
+        assert!(
+            crate::core::parting::is_armed(),
+            "the net thread never armed a parting Bye"
+        );
         // Some traffic after it was armed, so the ready Bye isn't the very next packet.
         for _ in 0..10 {
             let _ = me_out.send(ToNet::State(PlayerState::default()));
@@ -308,7 +455,9 @@ mod tests {
         assert!(crate::core::parting::send());
         let mut leave_after = None;
         while sent_at.elapsed() < Duration::from_secs(3) {
-            if let Ok(FromNet::Event(Event::Leave { .. })) = other_rx.recv_timeout(Duration::from_millis(50)) {
+            if let Ok(FromNet::Event(Event::Leave { .. })) =
+                other_rx.recv_timeout(Duration::from_millis(50))
+            {
                 leave_after = Some(sent_at.elapsed());
                 break;
             }
@@ -319,7 +468,11 @@ mod tests {
         let left = srv.join().unwrap();
         let after = leave_after.expect("no Leave within 3 s of the parting Bye");
         assert!(after < Duration::from_secs(1), "Leave took {after:?}");
-        assert_eq!(left.first().map(String::as_str), Some("me bye"), "server log: {left:?}");
+        assert_eq!(
+            left.first().map(String::as_str),
+            Some("me bye"),
+            "server log: {left:?}"
+        );
         assert!(!crate::core::parting::is_armed(), "stopping disarms");
     }
 }

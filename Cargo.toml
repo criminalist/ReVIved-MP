@@ -10,7 +10,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.0.76"          # ReVIved 0.<milestone>.<n>; see CLAUDE.md "Build versions"
+version = "0.0.77"          # ReVIved 0.<milestone>.<n>; see CLAUDE.md "Build versions"
 edition = "2021"
 license = "GPL-3.0-or-later"
 publish = false
