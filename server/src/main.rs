@@ -4,6 +4,8 @@
 //! revived-server [--config revived-server.toml] [--port N] [--bind ADDR] [--password PW] [--ambient] [--record DIR]
 //! ```
 //! With no `--config`, `revived-server.toml` next to the working directory is read if it exists.
+//! Then `server.cfg` (same folder) is applied on top: it is the owner's file and wins, so it can
+//! hold the address and port, the account database and anything else permanently.
 //! Logs go to stdout, one line each, prefixed with seconds since start.
 
 use std::net::SocketAddr;
@@ -64,6 +66,13 @@ fn load_config(args: &[String]) -> Result<Config, String> {
             Err(_) => Config::default(),
         },
     };
+    // server.cfg: the owner's file, applied last so its keys win (address and port, database,
+    // world clock...). It is read whether or not revived-server.toml exists, and command-line
+    // flags still override both.
+    match std::fs::read_to_string("server.cfg") {
+        Ok(text) => cfg.apply(&text).map_err(|e| format!("server.cfg: {e}"))?,
+        Err(_) => {}
+    }
     for (flag, v) in over {
         match flag {
             "--port" => {

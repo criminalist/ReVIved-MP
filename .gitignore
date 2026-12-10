@@ -24,3 +24,5 @@
 !docs/branding/*.png
 !docs/branding/screenshots/*.png
 __pycache__/
+# The server's own config holds the database password: never commit it (server/revived-server.example.toml lists every key).
+server.cfg

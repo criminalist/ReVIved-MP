@@ -1,4 +1,6 @@
 # revived-server.toml: copy next to revived-server(.exe), or pass --config FILE.
+# server.cfg (same folder) is applied after this file and wins: keep permanent settings
+# (the account database, the address and port, the world clock...) there.
 port = 7777
 bind = "0.0.0.0"            # "127.0.0.1" for one-PC loopback tests
 password = ""               # empty = no password
@@ -8,3 +10,6 @@ exe_sha256 = ""             # 64 hex digits: only clients with this larp.exe may
 clock_start = 720           # game clock at start, minutes since midnight (720 = noon)
 seconds_per_minute = 2.0    # real seconds per game minute
 weather = 0                 # weather type hash for joiners; 0 = don't touch the weather
+ambient = false             # share one player's traffic and pedestrians with everyone
+record = ""                 # folder to record every player's path into ("" = off)
+database = ""               # postgres:// URL for accounts and saved positions ("" = off)

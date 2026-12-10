@@ -1,4 +1,9 @@
-//! `revived-server.toml`: flat `key = value` lines (a small TOML subset, no tables or arrays).
+//! Server settings: flat `key = value` lines (a small TOML subset, no tables or arrays).
+//!
+//! Two files, in this order: `revived-server.toml` (or the `--config FILE`) first, then
+//! `server.cfg` from the working directory, applied on top. `server.cfg` is the owner's file:
+//! permanent settings (the account database, the world clock, recording) live there and win over
+//! the session settings the launcher rewrites each launch.
 //!
 //! ```toml
 //! port = 7777                 # UDP port
@@ -116,6 +121,14 @@ fn unquote(v: &str) -> Option<String> {
 impl Config {
     pub fn parse(text: &str) -> Result<Self, ConfigError> {
         let mut c = Config::default();
+        c.apply(text)?;
+        Ok(c)
+    }
+
+    /// Applies a flat `key = value` text on top of this config: a key set twice keeps the last
+    /// value, so a later file (`server.cfg`) overrides an earlier one (`revived-server.toml`).
+    pub fn apply(&mut self, text: &str) -> Result<(), ConfigError> {
+        let c = self;
         for (i, raw) in text.lines().enumerate() {
             let line = i + 1;
             let err = |msg: String| ConfigError { line, msg };
@@ -184,7 +197,7 @@ impl Config {
                 _ => return Err(err(format!("unknown key {k:?}"))),
             }
         }
-        Ok(c)
+        Ok(())
     }
 }
 
@@ -229,6 +242,17 @@ mod tests {
             "accounts are off by default"
         );
         assert!(Config::parse("ambient = yes").is_err());
+    }
+
+    #[test]
+    fn a_second_file_overrides_the_first() {
+        // server.cfg is applied over revived-server.toml: only the keys it names change.
+        let mut c = Config::parse("port = 7001\nmotd = \"first\"\n").unwrap();
+        c.apply("port = 7002\ndatabase = \"postgres://x/y\"\n").unwrap();
+        assert_eq!((c.port, c.motd.as_str()), (7002, "first"));
+        assert_eq!(c.database, "postgres://x/y");
+        // A bad key in the overlay is an error like any other.
+        assert!(c.apply("nope = 1\n").is_err());
     }
 
     #[test]
