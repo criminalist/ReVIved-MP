@@ -11,6 +11,7 @@
 //! enabled = true              # false turns ReVIved off without removing the server line
 //! tick_hz = 60                # how often the tick reads the game (10..240)
 //! overlay = true              # name tags and edge arrows over the game (A67)
+//! chat = true                 # in-game text chat overlay (T to open) — independent of `overlay`
 //! puppets = false             # A68 test: borrow nearby peds as bodies for other players
 //!                             # (writes game memory; off by default)
 //! ambient = false             # B99/A80: offer to host ambient traffic/peds and show the host's
@@ -34,6 +35,9 @@ pub struct Config {
     pub tick_hz: u32,
     /// Draw the ghost overlay (A67).
     pub overlay: bool,
+    /// In-game text chat (own GDI overlay + keyboard hook). On by default, and separate from
+    /// `overlay`: the launcher ships with name tags off but players still expect chat.
+    pub chat: bool,
     /// A68: borrow ambient peds as puppets (game-memory writes). Off by default.
     pub puppets: bool,
     /// B99/A80: ambient sync. On: offer to host, and pass the host's traffic/peds to the game. Off by default.
@@ -55,6 +59,7 @@ impl Default for Config {
             enabled: true,
             tick_hz: 60,
             overlay: true,
+            chat: true,
             puppets: false,
             ambient: false,
             log: None,
@@ -144,6 +149,7 @@ impl Config {
             "enabled" => self.enabled = boolean(v, line)?,
             "tick_hz" => self.tick_hz = v.parse().map_err(|_| err(line, format!("tick_hz: {v:?} is not a number")))?,
             "overlay" => self.overlay = boolean(v, line)?,
+            "chat" => self.chat = boolean(v, line)?,
             "puppets" => self.puppets = boolean(v, line)?,
             "ambient" => self.ambient = boolean(v, line)?,
             "log" => self.log = (!v.is_empty()).then(|| v.to_string()),
@@ -174,6 +180,7 @@ impl Config {
             ("REVIVED_ENABLED", "enabled"),
             ("REVIVED_TICK_HZ", "tick_hz"),
             ("REVIVED_OVERLAY", "overlay"),
+            ("REVIVED_CHAT", "chat"),
             ("REVIVED_PUPPETS", "puppets"),
             ("REVIVED_AMBIENT", "ambient"),
             ("REVIVED_LOG", "log"),
@@ -204,6 +211,7 @@ mod tests {
         assert_eq!(c.tick_hz, 60);
         assert!(!c.puppets, "puppets are off unless asked for");
         assert!(!c.ambient, "ambient sync is off unless asked for");
+        assert!(c.chat, "chat is on unless asked off");
     }
 
     #[test]
@@ -218,6 +226,11 @@ mod tests {
         assert_eq!(c.tick_hz, 120);
         assert!(c.active() && c.overlay);
         assert!(!Config::parse("overlay = false").unwrap().overlay);
+        assert!(!Config::parse("chat = false").unwrap().chat);
+        // The launcher turns the tag overlay off; chat must survive that (REVIVED_OVERLAY=0).
+        let mut c = Config::parse("overlay = false").unwrap();
+        c.apply_env(|k| (k == "REVIVED_OVERLAY").then(|| "0".into())).unwrap();
+        assert!(c.chat);
     }
 
     #[test]

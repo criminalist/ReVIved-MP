@@ -258,6 +258,14 @@ unsafe extern "system" fn main_thread(_: *mut c_void) -> u32 {
     if session.puppets_on {
         log.line("puppets ON (A68 test): nearby peds are borrowed as bodies for other players; this writes game memory");
     }
+
+    // The chat overlay is separate from the tag overlay: the launcher disables name tags by default
+    // (REVIVED_OVERLAY=0) but players still need chat, so it has its own `chat` switch.
+    if cfg.chat {
+        let clog = log.clone();
+        crate::overlay::chat::start(&cfg.name, move |l| clog.line(&l));
+    }
+
     // B92: the tick lives in a Ticker; in frame mode the look_pull hook runs it on the game's thread.
     let ticker = Arc::new(Mutex::new(Ticker::new(session, game, cfg.tick_hz, from_net, to_net)));
     let frame_mode = frame_hooked && tick_on_frame;

@@ -12,6 +12,20 @@
 
 #[cfg(windows)]
 pub mod win;
+#[cfg(windows)]
+pub mod chat;
+
+/// The chat lives in a Windows-only module (GDI window + low-level keyboard hook). Other targets
+/// keep the same tiny API as no-ops so `core/session.rs` and `core/entry.rs` compile unchanged for
+/// the Linux server build (`cargo build --workspace` in `bin/dropin`).
+#[cfg(not(windows))]
+pub mod chat {
+    pub fn start(_name: &str, _log: impl Fn(String) + Send + 'static) {}
+    pub fn push_line(_text: &str) {}
+    pub fn drain_outgoing() -> Vec<String> {
+        Vec::new()
+    }
+}
 
 use crate::core::session::GhostView;
 

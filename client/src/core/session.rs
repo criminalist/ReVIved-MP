@@ -265,6 +265,9 @@ impl Session {
                 if Some(id) != self.player_id && self.names.insert(id, name.clone()).is_none() {
                     if self.join_alerts.len() == 16 { self.join_alerts.remove(0); }
                     self.join_alerts.push(format!("{name} connected  |  {}/16 players", self.names.len() + 1));
+                    // The chat overlay shows joins too, so a player who types instead of reading the
+                    // HUD still notices someone arriving.
+                    crate::overlay::chat::push_line(&format!("[server] {name} joined"));
                 }
                 Some(line)
             }
@@ -299,10 +302,20 @@ impl Session {
                 if let Ok(mut m) = crate::game::REMOTE_OUTFITS.lock() {
                     m.remove(&id);
                 }
-                Some(format!("#{id} {:?} left", self.names.remove(&id).unwrap_or_default()))
+                let name = self.names.remove(&id).unwrap_or_default();
+                crate::overlay::chat::push_line(&format!("[server] {name} left"));
+                Some(format!("#{id} {name:?} left"))
             }
             FromNet::Event(Event::Chat { id, text }) => {
-                let line = format!("chat #{id}: {text}");
+                // id 0 is the server itself (the MOTD); everyone else is a player. The server never
+                // echoes a message back to its sender, so our own lines are echoed by the overlay.
+                let line = if id == 0 {
+                    format!("[server] {text}")
+                } else {
+                    let name = self.names.get(&id).cloned().unwrap_or_else(|| format!("#{id}"));
+                    format!("[{name}] {text}")
+                };
+                crate::overlay::chat::push_line(&line);
                 self.chat.push((id, text));
                 if self.chat.len() > 50 {
                     self.chat.remove(0);
@@ -587,6 +600,13 @@ impl Session {
                     self.states_sent += 1;
                     out.push(ToNet::State(s));
                 }
+            }
+        }
+        // Chat is sent only after joining: the server drops events from a peer that hasn't said Hello,
+        // and anything typed before then waits in the overlay's small outbox.
+        if self.phase == Phase::Joined {
+            for text in crate::overlay::chat::drain_outgoing() {
+                out.push(ToNet::Chat(text));
             }
         }
         self.views.clear();

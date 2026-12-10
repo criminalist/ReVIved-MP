@@ -177,6 +177,9 @@ fn lerp_state(a: &PlayerState, b: &PlayerState, t: f64) -> PlayerState {
     s
 }
 
+/// Extends a snapshot forward in time while newer ones are late: positions move by velocity and, for
+/// a vehicle, the heading turns by its yaw rate. This is what keeps a car gliding and turning through
+/// a short packet gap instead of freezing in place, then snapping when the next snapshot lands.
 fn extrapolate(s: &PlayerState, dt_us: u64) -> PlayerState {
     let dt = dt_us as f64 / 1e6;
     let mut out = *s;
@@ -186,6 +189,32 @@ fn extrapolate(s: &PlayerState, dt_us: u64) -> PlayerState {
     if let Some(v) = out.vehicle.as_mut() {
         for i in 0..3 {
             v.pos[i] += v.vel[i] as f64 * dt;
+        }
+        // Turn the body by its yaw rate. `angvel` is the world-space angular velocity (rad/s), so the
+        // extra rotation is about world +Z; that is a *pre*-multiply of the orientation: `delta * q`.
+        // For a yaw θ the delta quaternion is (0, 0, sin θ/2, cos θ/2); expanding delta*q in the
+        // (x, y, z, w) layout gives the components below. Only the yaw (z) rate is applied: a car does
+        // not meaningfully roll/pitch in free roam, and roll/pitch from a single snapshot would drift.
+        let yaw_dt = v.angvel[2] * dt as f32;
+        if yaw_dt.abs() > 1e-6 {
+            let q = v.rot;
+            let half = yaw_dt * 0.5;
+            let cz = half.cos();
+            let sz = half.sin();
+            v.rot = [
+                cz * q[0] - sz * q[1],
+                cz * q[1] + sz * q[0],
+                cz * q[2] + sz * q[3],
+                cz * q[3] - sz * q[2],
+            ];
+            // Renormalise: repeated extrapolation would otherwise let rounding grow the quaternion.
+            let n = (v.rot[0] * v.rot[0] + v.rot[1] * v.rot[1] + v.rot[2] * v.rot[2] + v.rot[3] * v.rot[3]).sqrt();
+            if n > 1e-6 {
+                v.rot[0] /= n;
+                v.rot[1] /= n;
+                v.rot[2] /= n;
+                v.rot[3] /= n;
+            }
         }
     }
     out
@@ -290,6 +319,32 @@ mod tests {
         let n: f32 = q.iter().map(|x| x * x).sum();
         assert!((n - 1.0).abs() < 1e-5);
         assert!(q[3] > 0.0, "took the short way (hemisphere flip)");
+    }
+
+    #[test]
+    fn extrapolating_turns_a_car_by_its_yaw_rate() {
+        // Start upright (identity orientation) with a 90°/s yaw rate; one second later it has turned a
+        // quarter turn about world +Z. That is the quaternion (0, 0, sin 45°, cos 45°) — a positive
+        // (left-hand) yaw, and the z/w-only result proves the rotation stayed about the yaw axis.
+        let mut s = PlayerState::default();
+        s.set_vehicle(Some(VehicleState { rot: [0.0, 0.0, 0.0, 1.0], angvel: [0.0, 0.0, std::f32::consts::FRAC_PI_2], ..Default::default() }));
+        let out = extrapolate(&s, 1_000_000);
+        let q = out.vehicle.unwrap().rot;
+        let h = 0.5 * std::f32::consts::FRAC_PI_2;
+        // Short way, half of a 90° turn.
+        assert!((q[0]).abs() < 1e-6 && (q[1]).abs() < 1e-6, "yaw only touches z,w: {q:?}");
+        assert!((q[2] - h.sin()).abs() < 1e-5 && (q[3] - h.cos()).abs() < 1e-5, "left yaw of 90°: {q:?}");
+    }
+
+    #[test]
+    fn extrapolating_keeps_a_car_moving_and_its_yaw_steady() {
+        // A car doing 20 m/s along +X with no yaw rate keeps its heading and gains 2 m in 0.1 s.
+        let mut s = PlayerState::default();
+        s.set_vehicle(Some(VehicleState { pos: [0.0, 0.0, 0.0], vel: [20.0, 0.0, 0.0], rot: [0.0, 0.0, 0.0, 1.0], ..Default::default() }));
+        let out = extrapolate(&s, 100_000);
+        let v = out.vehicle.unwrap();
+        assert!((v.pos[0] - 2.0).abs() < 1e-4, "moved along +X: {}", v.pos[0]);
+        assert!((v.rot[3] - 1.0).abs() < 1e-6 && v.rot[2].abs() < 1e-6, "heading unchanged: {:?}", v.rot);
     }
 
     #[test]

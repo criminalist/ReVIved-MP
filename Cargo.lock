@@ -70,7 +70,7 @@ checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
 
 [[package]]
 name = "revived"
-version = "0.0.75"
+version = "0.0.76"
 dependencies = [
  "revived-net",
  "revived-proto",
@@ -82,28 +82,28 @@ dependencies = [
 
 [[package]]
 name = "revived-bot"
-version = "0.0.75"
+version = "0.0.76"
 dependencies = [
  "revived-net",
 ]
 
 [[package]]
 name = "revived-net"
-version = "0.0.75"
+version = "0.0.76"
 dependencies = [
  "revived-proto",
 ]
 
 [[package]]
 name = "revived-proto"
-version = "0.0.75"
+version = "0.0.76"
 dependencies = [
  "sha2",
 ]
 
 [[package]]
 name = "revived-server"
-version = "0.0.75"
+version = "0.0.76"
 dependencies = [
  "revived-net",
 ]
