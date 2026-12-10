@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/revived-proto",
     "crates/revived-net",
+    "crates/revived-db",
     "client",
     "server",
     "bot",
