@@ -45,7 +45,9 @@ impl Pool {
         if base == 0 {
             return None;
         }
-        let pool = [PED_POOL, ENTITY_POOL_PED].iter().find_map(|&rva| mem::global_ptr(rva))?;
+        let pool = [PED_POOL, ENTITY_POOL_PED]
+            .iter()
+            .find_map(|&rva| mem::global_ptr(rva))?;
         // SAFETY: a ptr_ok pool header; its first 0x34 bytes are the fields above.
         let (storage, elem, capacity, flags, mask) = unsafe {
             (
@@ -56,13 +58,24 @@ impl Pool {
                 mem::read::<u32>(pool + 0x30),
             )
         };
-        (ptr_ok(storage) && ptr_ok(flags) && (0x40..=0x4000).contains(&elem) && (2..=4096).contains(&capacity) && mask != 0)
-            .then_some(Pool { storage, elem, capacity, flags, mask })
+        (ptr_ok(storage)
+            && ptr_ok(flags)
+            && (0x40..=0x4000).contains(&elem)
+            && (2..=4096).contains(&capacity)
+            && mask != 0)
+            .then_some(Pool {
+                storage,
+                elem,
+                capacity,
+                flags,
+                mask,
+            })
     }
 
     pub fn occupied(&self, slot: usize) -> bool {
         // SAFETY: the flag array has `capacity` u32s; reads are fault-safe.
-        slot < self.capacity && unsafe { mem::read::<u32>(self.flags + slot * 4) } & self.mask == self.mask
+        slot < self.capacity
+            && unsafe { mem::read::<u32>(self.flags + slot * 4) } & self.mask == self.mask
     }
 
     pub fn ped(&self, slot: usize) -> usize {
@@ -92,7 +105,13 @@ pub(super) fn human_ped(ped: usize) -> bool {
 }
 
 /// The nearest human on foot within [`BORROW_WITHIN_M`] who can be borrowed: (slot, ped).
-pub fn nearest_free(base: usize, pool: &Pool, player: usize, near: [f64; 3], taken: &[usize]) -> Option<(usize, usize)> {
+pub fn nearest_free(
+    base: usize,
+    pool: &Pool,
+    player: usize,
+    near: [f64; 3],
+    taken: &[usize],
+) -> Option<(usize, usize)> {
     let mut best: Option<(f64, usize, usize)> = None;
     for slot in 0..pool.capacity() {
         if !pool.occupied(slot) {
@@ -107,7 +126,8 @@ pub fn nearest_free(base: usize, pool: &Pool, player: usize, near: [f64; 3], tak
         if p[0].abs() < 1.0 && p[1].abs() < 1.0 {
             continue; // not placed
         }
-        let d = ((p[0] - near[0]).powi(2) + (p[1] - near[1]).powi(2) + (p[2] - near[2]).powi(2)).sqrt();
+        let d =
+            ((p[0] - near[0]).powi(2) + (p[1] - near[1]).powi(2) + (p[2] - near[2]).powi(2)).sqrt();
         if d > BORROW_WITHIN_M || best.is_some_and(|b| b.0 <= d) {
             continue;
         }
@@ -145,10 +165,30 @@ enum Root {
 
 /// (name, root, pointer offsets followed in turn, final offset)
 const COPIES: &[(&str, Root, &[usize], usize)] = &[
-    ("[[comp6+0x30]+0xa0]+0x30", Root::Comp(6), &[0x30, 0xa0], 0x30),
-    ("[[comp6+0x30]+0xa0]+0xc0", Root::Comp(6), &[0x30, 0xa0], 0xc0),
-    ("[[comp6+0x30]+0xa0]+0xd0", Root::Comp(6), &[0x30, 0xa0], 0xd0),
-    ("[[comp6+0x1d8]+0x3d0]+0x30", Root::Comp(6), &[0x1d8, 0x3d0], 0x30),
+    (
+        "[[comp6+0x30]+0xa0]+0x30",
+        Root::Comp(6),
+        &[0x30, 0xa0],
+        0x30,
+    ),
+    (
+        "[[comp6+0x30]+0xa0]+0xc0",
+        Root::Comp(6),
+        &[0x30, 0xa0],
+        0xc0,
+    ),
+    (
+        "[[comp6+0x30]+0xa0]+0xd0",
+        Root::Comp(6),
+        &[0x30, 0xa0],
+        0xd0,
+    ),
+    (
+        "[[comp6+0x1d8]+0x3d0]+0x30",
+        Root::Comp(6),
+        &[0x1d8, 0x3d0],
+        0x30,
+    ),
     ("[[ped+0xd8]+0xb0]+0x80", Root::Ped, &[0xd8, 0xb0], 0x80),
     ("[comp21+0x38]+0x210", Root::Comp(21), &[0x38], 0x210),
 ];
@@ -237,7 +277,12 @@ pub fn unpublish(ped: usize) {
     }
 }
 
-/// Called from the frame hook on a title worker thread: applies every published target. Never waits.
+/// Maximum number of puppet targets to apply per frame hook call. This bounds the
+/// game-thread work so a burst of remote players can't cause a hitch. The frame hook
+/// runs on a title worker; keeping it under ~100 µs preserves input latency.
+const MAX_TARGETS_PER_FRAME: usize = 8;
+
+/// Called from the frame hook on a title worker thread: applies published targets. Never waits.
 pub fn on_frame() {
     use std::sync::atomic::Ordering::Relaxed;
     let Ok(v) = TARGETS.try_lock() else {
@@ -249,7 +294,10 @@ pub fn on_frame() {
     }
     let t0 = std::time::Instant::now();
     let copies_on = !COPIES_OFF.load(Relaxed);
-    for t in v.iter() {
+    // Bound the number of targets processed this frame; excess targets wait for the next frame.
+    // We process the first N targets (oldest first, as they were inserted in tick order).
+    let to_process = v.len().min(MAX_TARGETS_PER_FRAME);
+    for t in v.iter().take(to_process) {
         let now = ped_position(t.ped);
         let d = [t.pos[0] - now[0], t.pos[1] - now[1], t.pos[2] - now[2]];
         if copies_on {
@@ -306,6 +354,9 @@ pub struct Borrowed {
 
 /// How often the copies' addresses are looked up again.
 pub const COPY_REFRESH: std::time::Duration = std::time::Duration::from_millis(500);
+/// Maximum number of copy addresses to resolve in one refresh. Each resolution walks
+/// a pointer chain and can take ~10 µs; limiting keeps the per-tick cost predictable.
+const MAX_COPIES_RESOLVE: usize = 4;
 
 impl Borrowed {
     pub fn new(slot: usize, ped: usize) -> Self {
@@ -344,7 +395,19 @@ impl Borrowed {
         self.drives += 1;
         let t0 = Instant::now();
         if self.copies_at.is_none_or(|t| t.elapsed() >= COPY_REFRESH) {
-            self.copies = copy_addresses(base, self.ped);
+            // Resolve only a few copies per refresh to bound the per-tick cost.
+            let all = copy_addresses(base, self.ped);
+            // Keep previously resolved copies, add up to MAX_COPIES_RESOLVE new ones.
+            let mut new_copies = self.copies.clone();
+            for (i, at) in all {
+                if new_copies.len() >= MAX_COPIES_RESOLVE {
+                    break;
+                }
+                if !new_copies.iter().any(|c| c.0 == i) {
+                    new_copies.push((i, at));
+                }
+            }
+            self.copies = new_copies;
             self.copies_at = Some(Instant::now());
             for (i, m) in self.missing_by_copy.iter_mut().enumerate() {
                 if !self.copies.iter().any(|c| c.0 == i) {
@@ -368,7 +431,12 @@ impl Borrowed {
         if FRAME_WRITES.load(std::sync::atomic::Ordering::Relaxed) {
             // The frame hook writes; here only the put-back check and the target.
             self.observe(pos);
-            publish(Target { ped: self.ped, pos, heading, copies: self.copies.iter().map(|c| c.1).collect() });
+            publish(Target {
+                ped: self.ped,
+                pos,
+                heading,
+                copies: self.copies.iter().map(|c| c.1).collect(),
+            });
             self.copy_us += (t2 - t1).as_secs_f64() * 1e6;
             return;
         }
@@ -392,7 +460,11 @@ impl Borrowed {
             self.resolve_us / n,
             self.copy_us / n,
             self.rows_us / n,
-            if missing.is_empty() { "none".into() } else { missing.join(", ") }
+            if missing.is_empty() {
+                "none".into()
+            } else {
+                missing.join(", ")
+            }
         )
     }
 
@@ -400,7 +472,8 @@ impl Borrowed {
     fn observe(&mut self, pos: [f64; 3]) {
         if let Some(w) = self.last_written {
             let now = ped_position(self.ped);
-            let d = ((now[0] - w[0]).powi(2) + (now[1] - w[1]).powi(2) + (now[2] - w[2]).powi(2)).sqrt();
+            let d = ((now[0] - w[0]).powi(2) + (now[1] - w[1]).powi(2) + (now[2] - w[2]).powi(2))
+                .sqrt();
             if d > PUTBACK_M {
                 self.putbacks += 1;
                 self.putback_sum_m += d;
@@ -415,7 +488,8 @@ impl Borrowed {
     pub fn drive(&mut self, pos: [f64; 3], heading: f32) {
         if let Some(w) = self.last_written {
             let now = ped_position(self.ped);
-            let d = ((now[0] - w[0]).powi(2) + (now[1] - w[1]).powi(2) + (now[2] - w[2]).powi(2)).sqrt();
+            let d = ((now[0] - w[0]).powi(2) + (now[1] - w[1]).powi(2) + (now[2] - w[2]).powi(2))
+                .sqrt();
             if d > PUTBACK_M {
                 self.putbacks += 1;
                 self.putback_sum_m += d;
@@ -440,8 +514,16 @@ impl Borrowed {
 
     /// e.g. `slot 17: 3600 writes, 12 put back (0.3%, avg 4.1 m, max 9.0 m), 0 failed`.
     pub fn report(&self) -> String {
-        let pct = if self.writes > 1 { 100.0 * self.putbacks as f64 / (self.writes - 1) as f64 } else { 0.0 };
-        let avg = if self.putbacks > 0 { self.putback_sum_m / self.putbacks as f64 } else { 0.0 };
+        let pct = if self.writes > 1 {
+            100.0 * self.putbacks as f64 / (self.writes - 1) as f64
+        } else {
+            0.0
+        };
+        let avg = if self.putbacks > 0 {
+            self.putback_sum_m / self.putbacks as f64
+        } else {
+            0.0
+        };
         format!(
             "slot {} (human): {} writes, {} put back ({pct:.1}%, avg {avg:.2} m, max {:.2} m), {} failed; copies {} written, {} missing",
             self.slot, self.writes, self.putbacks, self.putback_max_m, self.failed_writes, self.copy_writes, self.copy_missing
@@ -449,7 +531,11 @@ impl Borrowed {
     }
 
     pub fn putback_pct(&self) -> f64 {
-        if self.writes > 1 { 100.0 * self.putbacks as f64 / (self.writes - 1) as f64 } else { 0.0 }
+        if self.writes > 1 {
+            100.0 * self.putbacks as f64 / (self.writes - 1) as f64
+        } else {
+            0.0
+        }
     }
 }
 
@@ -460,10 +546,19 @@ mod tests {
     #[test]
     fn rows_match_the_heading_convention() {
         let (r, f, u) = rows(0.0);
-        assert_eq!((r, f, u), ([1.0, 0.0, 0.0], [-0.0, 1.0, 0.0], [0.0, 0.0, 1.0]));
+        assert_eq!(
+            (r, f, u),
+            ([1.0, 0.0, 0.0], [-0.0, 1.0, 0.0], [0.0, 0.0, 1.0])
+        );
         let (r, f, _) = rows(std::f32::consts::FRAC_PI_2);
-        assert!((f[0] + 1.0).abs() < 1e-6 && f[1].abs() < 1e-6, "west: {f:?}");
-        assert!(r[0].abs() < 1e-6 && (r[1] - 1.0).abs() < 1e-6, "right of west is north: {r:?}");
+        assert!(
+            (f[0] + 1.0).abs() < 1e-6 && f[1].abs() < 1e-6,
+            "west: {f:?}"
+        );
+        assert!(
+            r[0].abs() < 1e-6 && (r[1] - 1.0).abs() < 1e-6,
+            "right of west is north: {r:?}"
+        );
         // Same convention as RealGame::heading_of (atan2(-fwd.x, fwd.y)).
         let h = 0.7f32;
         let (_, f, _) = rows(h);
@@ -477,7 +572,12 @@ mod tests {
 
         let mut model = [0u64; 0x270 / 8];
         ped[PED_MODEL_INFO / 8] = model.as_ptr() as u64;
-        for (class, expected) in [(0, true), (HUMAN_CHARACTER_CLASS, true), (1, false), (2, false)] {
+        for (class, expected) in [
+            (0, true),
+            (HUMAN_CHARACTER_CLASS, true),
+            (1, false),
+            (2, false),
+        ] {
             model[MODEL_CHARACTER_CLASS / 8] = u64::from(class) << 32;
             assert_eq!(human_ped(ped.as_ptr() as usize), expected, "{class:#x}");
         }

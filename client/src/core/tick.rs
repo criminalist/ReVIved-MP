@@ -55,7 +55,13 @@ pub struct Ticker<G> {
 }
 
 impl<G: GameApi> Ticker<G> {
-    pub fn new(session: Session, game: G, tick_hz: u32, from_net: Receiver<FromNet>, to_net: Sender<ToNet>) -> Self {
+    pub fn new(
+        session: Session,
+        game: G,
+        tick_hz: u32,
+        from_net: Receiver<FromNet>,
+        to_net: Sender<ToNet>,
+    ) -> Self {
         Self {
             session,
             game,
@@ -69,17 +75,31 @@ impl<G: GameApi> Ticker<G> {
         }
     }
 
+    /// Maximum number of net messages to process per tick to prevent a lagging peer from
+    /// overwhelming the game thread. A burst of snapshots from a frozen player can otherwise
+    /// blow the 0.3 ms frame budget.
+    const MAX_NET_PER_TICK: usize = 32;
+
     /// Runs one tick if a tick period has passed since the last one (from any thread). Returns
     /// whether it ticked.
     pub fn step(&mut self, now_us: u64) -> bool {
         // 1 ms slack: a 60 Hz game frame and a 60 Hz tick shouldn't skip every other frame.
-        if self.last_us.is_some_and(|t| now_us.saturating_sub(t) + 1_000 < self.period_us) {
+        if self
+            .last_us
+            .is_some_and(|t| now_us.saturating_sub(t) + 1_000 < self.period_us)
+        {
             return false;
         }
         self.last_us = Some(now_us);
-        while let Ok(m) = self.from_net.try_recv() {
-            if let Some(l) = self.session.on_net(m) {
-                self.lines.push(l);
+        // Bound the net backlog drain so a lag spike from one player can't starve the frame.
+        for _ in 0..Self::MAX_NET_PER_TICK {
+            match self.from_net.try_recv() {
+                Ok(m) => {
+                    if let Some(l) = self.session.on_net(m) {
+                        self.lines.push(l);
+                    }
+                }
+                Err(_) => break,
             }
         }
         let t0 = Instant::now();
@@ -126,7 +146,12 @@ mod tests {
         let (to_tick, from_net) = channel();
         let (to_net, from_tick) = channel();
         let t = Ticker::new(Session::new(), MockGame::new(), 60, from_net, to_net);
-        to_tick.send(FromNet::Joined { player_id: 1, players: vec![(1, "me".into())] }).unwrap();
+        to_tick
+            .send(FromNet::Joined {
+                player_id: 1,
+                players: vec![(1, "me".into())],
+            })
+            .unwrap();
         (t, to_tick, from_tick)
     }
 
@@ -140,7 +165,13 @@ mod tests {
         assert!(t.lines.iter().any(|l| l.contains("joined")) || t.session.player_id == Some(1));
         // The session sends our state to the net thread.
         assert!(from_tick.try_iter().any(|m| matches!(m, ToNet::State(_))));
-        to_tick.send(FromNet::Snapshot(vec![(2, 1_000_000, PlayerState::default())])).unwrap();
+        to_tick
+            .send(FromNet::Snapshot(vec![(
+                2,
+                1_000_000,
+                PlayerState::default(),
+            )]))
+            .unwrap();
         assert!(t.step(1_040_000));
         assert_eq!(t.session.snapshots, 1);
     }
@@ -152,27 +183,61 @@ mod tests {
         // Main holds the lock: the frame tick is skipped, not blocked.
         let guard = t.lock().unwrap();
         let t2 = t.clone();
-        std::thread::spawn(move || frame_step(&t2, 2_000_000)).join().unwrap();
+        std::thread::spawn(move || frame_step(&t2, 2_000_000))
+            .join()
+            .unwrap();
         assert!(FRAME_BUSY.load(Ordering::Relaxed) >= 1);
         drop(guard);
         let t2 = t.clone();
-        std::thread::spawn(move || frame_step(&t2, 2_000_000)).join().unwrap();
+        std::thread::spawn(move || frame_step(&t2, 2_000_000))
+            .join()
+            .unwrap();
         assert_eq!(t.lock().unwrap().ticks, 1);
         assert!(LAST_FRAME_TICK_US.load(Ordering::Relaxed) >= 2_000_000);
         assert!(!main_should_tick(true, 2_100_000), "hook ticked 100 ms ago");
-        assert!(main_should_tick(true, 2_000_000 + FRAME_STALE_US + 1), "hook went quiet: main takes over");
-        assert!(main_should_tick(false, 2_100_000), "own-thread mode always ticks on main");
+        assert!(
+            main_should_tick(true, 2_000_000 + FRAME_STALE_US + 1),
+            "hook went quiet: main takes over"
+        );
+        assert!(
+            main_should_tick(false, 2_100_000),
+            "own-thread mode always ticks on main"
+        );
     }
 
     #[test]
     fn frame_mode_is_the_default_and_both_switches_turn_it_off() {
-        assert_eq!(hook_modes(None, None), (true, true), "default: hook + frame tick");
+        assert_eq!(
+            hook_modes(None, None),
+            (true, true),
+            "default: hook + frame tick"
+        );
         assert_eq!(hook_modes(Some("1"), None), (true, true));
         assert_eq!(hook_modes(None, Some("1")), (true, true));
-        assert_eq!(hook_modes(Some("0"), None), (false, false), "own-thread tick, no hook");
-        assert_eq!(hook_modes(Some("0"), Some("1")), (true, false), "hook for puppet writes, tick on main");
-        assert_eq!(hook_modes(None, Some("0")), (false, false), "tester kit / old runner jobs");
-        assert_eq!(hook_modes(Some("1"), Some("0")), (false, false), "no hook means no frame tick");
-        assert_eq!(hook_modes(Some("yes"), None), (true, true), "unknown values keep the default");
+        assert_eq!(
+            hook_modes(Some("0"), None),
+            (false, false),
+            "own-thread tick, no hook"
+        );
+        assert_eq!(
+            hook_modes(Some("0"), Some("1")),
+            (true, false),
+            "hook for puppet writes, tick on main"
+        );
+        assert_eq!(
+            hook_modes(None, Some("0")),
+            (false, false),
+            "tester kit / old runner jobs"
+        );
+        assert_eq!(
+            hook_modes(Some("1"), Some("0")),
+            (false, false),
+            "no hook means no frame tick"
+        );
+        assert_eq!(
+            hook_modes(Some("yes"), None),
+            (true, true),
+            "unknown values keep the default"
+        );
     }
 }

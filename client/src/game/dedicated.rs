@@ -7,18 +7,18 @@ use std::time::{Duration, Instant};
 
 use crate::core::{hook, session::GhostView};
 
-#[path = "paint.rs"]
-mod paint;
-#[path = "grey.rs"]
-mod grey;
 #[path = "cmd.rs"]
 mod cmd_file;
-#[path = "stall.rs"]
-mod stall;
-#[path = "record.rs"]
-mod record;
+#[path = "grey.rs"]
+mod grey;
 #[path = "objects.rs"]
 mod objects;
+#[path = "paint.rs"]
+mod paint;
+#[path = "record.rs"]
+mod record;
+#[path = "stall.rs"]
+mod stall;
 use viper_rt::{
     command::{self as cmd, Args, Handle},
     engine,
@@ -117,7 +117,11 @@ pub fn publish(views: &[GhostView], camera: Option<&super::Camera>, interactive:
                     vehicle,
                     weapon: v.state.weapon,
                     aiming: v.state.has(revived_proto::flags::AIMING),
-                    aim_pitch: if v.state.has(revived_proto::flags::AIMING) { super::pitch_of(v.state.armor) } else { None },
+                    aim_pitch: if v.state.has(revived_proto::flags::AIMING) {
+                        super::pitch_of(v.state.armor)
+                    } else {
+                        None
+                    },
                     jumping: v.state.has(revived_proto::flags::JUMPING),
                     climbing: v.state.has(FLAG_CLIMBING),
                     crouching: v.state.has(FLAG_CROUCHING),
@@ -245,21 +249,30 @@ pub fn install(base: usize) -> Result<(), String> {
     WORLD.get_or_init(|| {
         Mutex::new(World {
             dead_scale_min: f32::INFINITY,
-            self_kill_at: std::env::var("REVIVED_TEST_SELF_KILL_AT").ok().and_then(|v| v.parse().ok()),
+            self_kill_at: std::env::var("REVIVED_TEST_SELF_KILL_AT")
+                .ok()
+                .and_then(|v| v.parse().ok()),
             test_car: std::env::var("REVIVED_TEST_SPAWN_CAR").ok().and_then(|v| {
                 // "model_hex32,x,y,z,heading,at_seconds" (runner tests only)
                 let f: Vec<&str> = v.split(',').map(str::trim).collect();
                 let n = |i: usize| f.get(i).and_then(|x| x.parse::<f32>().ok());
-                Some((u32::from_str_radix(f.first()?.trim_start_matches("0x"), 16).ok()?, Vec3::new(n(1)?, n(2)?, n(3)?), n(4)?, n(5)?))
+                Some((
+                    u32::from_str_radix(f.first()?.trim_start_matches("0x"), 16).ok()?,
+                    Vec3::new(n(1)?, n(2)?, n(3)?),
+                    n(4)?,
+                    n(5)?,
+                ))
             }),
             paint: paint::PaintProbe::from_env(),
             test_suppress: std::env::var("REVIVED_TEST_SUPPRESS").is_ok_and(|v| v == "1"),
             test_ambient_echo: std::env::var("REVIVED_TEST_AMBIENT_ECHO").is_ok_and(|v| v == "1"),
             test_ambient_scan: std::env::var("REVIVED_TEST_AMBIENT_SCAN").is_ok_and(|v| v == "1"),
-            test_damage_body: std::env::var("REVIVED_TEST_DAMAGE_BODY").ok().and_then(|v| {
-                let (d, e) = v.split_once(',')?;
-                Some((d.trim().parse().ok()?, e.trim().parse().ok()?))
-            }),
+            test_damage_body: std::env::var("REVIVED_TEST_DAMAGE_BODY")
+                .ok()
+                .and_then(|v| {
+                    let (d, e) = v.split_once(',')?;
+                    Some((d.trim().parse().ok()?, e.trim().parse().ok()?))
+                }),
             test_hit_self: std::env::var("REVIVED_TEST_HIT_SELF").ok().and_then(|v| {
                 let (d, e) = v.split_once(',')?;
                 Some((d.trim().parse().ok()?, e.trim().parse().ok()?))
@@ -438,7 +451,15 @@ impl Actor {
             outfit_allow(items);
             if !outfit_fill(h, items) {
                 for [hash, variant] in items {
-                    if !cmd::call(&g::OUTFIT_ADD_ITEM, Args::new().u32(h).u64(*hash as u64 | (*variant as u64) << 32), 1).bool() {
+                    if !cmd::call(
+                        &g::OUTFIT_ADD_ITEM,
+                        Args::new()
+                            .u32(h)
+                            .u64(*hash as u64 | (*variant as u64) << 32),
+                        1,
+                    )
+                    .bool()
+                    {
                         OUTFIT_ADD_REFUSED.fetch_add(1, Relaxed);
                     }
                 }
@@ -447,7 +468,10 @@ impl Actor {
             // title's own capture records them.
             if !refs.is_empty() {
                 // Mode 3 of `body_ref_mode`: only references whose asset is loaded here.
-                let loaded: Vec<[u32; 3]> = BODY_REFS_LOADED.lock().map(|l| refs.iter().copied().filter(|r| l.contains(r)).collect()).unwrap_or_default();
+                let loaded: Vec<[u32; 3]> = BODY_REFS_LOADED
+                    .lock()
+                    .map(|l| refs.iter().copied().filter(|r| l.contains(r)).collect())
+                    .unwrap_or_default();
                 if body_ref_mode() == 3 && !loaded.is_empty() {
                     FORCE_REFS.store(true, Relaxed);
                     outfit_set_refs(h, scale, &loaded);
@@ -655,7 +679,15 @@ struct World {
     local_cars: Vec<usize>,
     /// A80 receiver, peds (REVIVED_AMBIENT_PEDS=1, off by default: no outfit on the wire yet): by key
     /// (ped, pool generation, newest state, when last relayed, last nav order).
-    amb_peds: BTreeMap<u16, (Actor, revived_proto::AmbientEntity, Instant, Option<Instant>)>,
+    amb_peds: BTreeMap<
+        u16,
+        (
+            Actor,
+            revived_proto::AmbientEntity,
+            Instant,
+            Option<Instant>,
+        ),
+    >,
     /// A109: the scenario type each ped copy was last put in (by the host's key).
     amb_ped_scn: BTreeMap<u16, u32>,
     /// A110: copies whose death here was reported to the host.
@@ -799,19 +831,37 @@ impl World {
     /// Runner-only A/B/A comparison. Never deletes entities or changes density.
     fn probe_ambient_road(&mut self, local: usize, interactive: bool) {
         static ENABLED: OnceLock<bool> = OnceLock::new();
-        if !*ENABLED.get_or_init(|| std::env::var("REVIVED_TEST_AMBIENT_ROAD").as_deref() == Ok("1")) {
+        if !*ENABLED
+            .get_or_init(|| std::env::var("REVIVED_TEST_AMBIENT_ROAD").as_deref() == Ok("1"))
+        {
             return;
         }
         if self.road_probe.started.is_none() && interactive {
             self.road_probe.started = Some(Instant::now());
         }
-        let Some(started) = self.road_probe.started else { return };
-        if self.road_probe.last_sample.is_some_and(|last| last.elapsed() < Duration::from_secs(2)) {
+        let Some(started) = self.road_probe.started else {
+            return;
+        };
+        if self
+            .road_probe
+            .last_sample
+            .is_some_and(|last| last.elapsed() < Duration::from_secs(2))
+        {
             return;
         }
-        let initial = self.road_probe.last_sample.replace(Instant::now()).is_none();
+        let initial = self
+            .road_probe
+            .last_sample
+            .replace(Instant::now())
+            .is_none();
         let seconds = started.elapsed().as_secs();
-        let phase = if seconds < 35 { 0 } else if seconds < 75 { 1 } else { 2 };
+        let phase = if seconds < 35 {
+            0
+        } else if seconds < 75 {
+            1
+        } else {
+            2
+        };
         if phase != self.road_probe.phase {
             let (Some(disable), Some(enable)) = (
                 self.native(0x577DA37A39233D5C),
@@ -854,7 +904,8 @@ impl World {
             };
             let position = unsafe { engine::position(car) };
             if position.distance(center) <= 150.0
-                && unsafe { engine::velocity(car) }.is_some_and(|v| v.x * v.x + v.y * v.y + v.z * v.z >= 1.0)
+                && unsafe { engine::velocity(car) }
+                    .is_some_and(|v| v.x * v.x + v.y * v.y + v.z * v.z >= 1.0)
             {
                 moving += 1;
                 if self.road_probe.seen_moving_nearby.insert(key) && !initial {
@@ -894,7 +945,9 @@ impl World {
             8, 12, 13, 15, 20, 25, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 42, 45, 50, 60,
         ];
         let step = self.wanted_probe_step;
-        let Some(elapsed) = since.map(|since| since.elapsed()) else { return };
+        let Some(elapsed) = since.map(|since| since.elapsed()) else {
+            return;
+        };
         if mode == 0
             || self.menu.log.is_some()
             || !times.get(step).is_some_and(|&t| elapsed.as_secs() >= t)
@@ -902,12 +955,20 @@ impl World {
             return;
         }
         self.wanted_probe_step += 1;
-        let (Some(get), Some(set), Some(clear)) = (self.native(GET), self.native(SET), self.native(CLEAR)) else {
+        let (Some(get), Some(set), Some(clear)) =
+            (self.native(GET), self.native(SET), self.native(CLEAR))
+        else {
             self.menu.log = Some("wanted probe: one or more handlers missing".into());
             self.wanted_probe_step = times.len();
             return;
         };
-        let law = (mode == 3).then(|| (self.native(SCORE), self.native(INCIDENT), self.native(WITNESSES)));
+        let law = (mode == 3).then(|| {
+            (
+                self.native(SCORE),
+                self.native(INCIDENT),
+                self.native(WITNESSES),
+            )
+        });
         unsafe {
             let handle = Handle(engine::script_handle(local));
             let action = if times[step] == 12 {
@@ -932,10 +993,12 @@ impl World {
                 let score = cmd::invoke(score, Args::new().handle(handle), 1).i32();
                 let witnesses = cmd::invoke(witnesses, Args::new().handle(handle), 1).bool();
                 // Local player index 0. Log both polarities of the undocumented final filter.
-                let incident = [false, true].map(|filter| cmd::invoke(
-                    incident, Args::new().handle(handle).u32(0).bool(filter), 1,
-                ).bool());
-                message.push_str(&format!(" score={score} witnesses={witnesses} incident={incident:?}"));
+                let incident = [false, true].map(|filter| {
+                    cmd::invoke(incident, Args::new().handle(handle).u32(0).bool(filter), 1).bool()
+                });
+                message.push_str(&format!(
+                    " score={score} witnesses={witnesses} incident={incident:?}"
+                ));
             } else if law.is_some() {
                 message.push_str(" law_query=missing_handler");
             }
@@ -946,20 +1009,32 @@ impl World {
     /// A game native's handler by hash (indexed once from the running image, ~50 ms).
     fn native(&mut self, hash: u64) -> Option<usize> {
         let map = self.natives.get_or_insert_with(|| unsafe {
-            cmd::index_running_game().into_iter().map(|(h, rva)| (h, viper_rt::link::game_addr(rva))).collect()
+            cmd::index_running_game()
+                .into_iter()
+                .map(|(h, rva)| (h, viper_rt::link::game_addr(rva)))
+                .collect()
         });
         map.get(&hash).copied()
     }
 
     /// A70: makes sure player `id`'s car exists (their model, else any loaded vehicle model), keeps
     /// the body in its seat, and moves the car to their transform with a matching velocity.
-    fn drive_car(&mut self, id: u8, v: &revived_proto::VehicleState, body: usize, vel_hint: [f32; 3]) {
+    fn drive_car(
+        &mut self,
+        id: u8,
+        v: &revived_proto::VehicleState,
+        body: usize,
+        vel_hint: [f32; 3],
+    ) {
         let at = Vec3::new(v.pos[0] as f32, v.pos[1] as f32, v.pos[2] as f32);
         let heading = quat_heading(v.rot);
         if let Some(c) = v.colours {
             self.car_preset_want.insert(id, u32::from_le_bytes(c));
         }
-        let stale = self.cars.get(&id).is_some_and(|c| !c.live() || (v.model != 0 && c.model != v.model));
+        let stale = self
+            .cars
+            .get(&id)
+            .is_some_and(|c| !c.live() || (v.model != 0 && c.model != v.model));
         if stale {
             if let Some(car) = self.cars.remove(&id) {
                 car.remove();
@@ -967,7 +1042,11 @@ impl World {
         }
         if !self.cars.contains_key(&id) {
             // Another player's car right there (a passenger): share it.
-            let shared = self.cars.iter().find(|(_, c)| c.live() && unsafe { engine::position(c.ptr) }.distance(at) < 4.0).map(|(k, _)| *k);
+            let shared = self
+                .cars
+                .iter()
+                .find(|(_, c)| c.live() && unsafe { engine::position(c.ptr) }.distance(at) < 4.0)
+                .map(|(k, _)| *k);
             if let Some(owner) = shared {
                 let ptr = self.cars[&owner].ptr;
                 if unsafe { engine::ped_vehicle(body) } != Some(ptr) {
@@ -981,7 +1060,12 @@ impl World {
             // use it rather than spawning a second one under them. Same model, within 3.5 m, not ours.
             if v.model != 0 {
                 let mine = unsafe { engine::ped_vehicle(engine::local_ped()) };
-                let ours: Vec<usize> = self.cars.values().chain(self.parked.iter()).map(|c| c.ptr).collect();
+                let ours: Vec<usize> = self
+                    .cars
+                    .values()
+                    .chain(self.parked.iter())
+                    .map(|c| c.ptr)
+                    .collect();
                 let found = engine::Pool::Vehicles
                     .live()
                     .into_iter()
@@ -995,7 +1079,23 @@ impl World {
                     self.amb_parked.retain(|_, (c, _, _)| c.ptr != ptr);
                     // Parked cars' physics sleep: wake it like a spawned one (awake=false), so the
                     // velocity we set takes (a70-08: stop-start movement).
-                    self.cars.insert(id, Car { slot: engine::Pool::Vehicles.slot_of(ptr), settled: None, finished: false, ptr, model: v.model, params: None, born: Instant::now(), awake: false, seated: false, adopted: true, started: false, last_heading: None });
+                    self.cars.insert(
+                        id,
+                        Car {
+                            slot: engine::Pool::Vehicles.slot_of(ptr),
+                            settled: None,
+                            finished: false,
+                            ptr,
+                            model: v.model,
+                            params: None,
+                            born: Instant::now(),
+                            awake: false,
+                            seated: false,
+                            adopted: true,
+                            started: false,
+                            last_heading: None,
+                        },
+                    );
                     self.entry_wait.remove(&id);
                     self.cars_adopted += 1;
                     return;
@@ -1009,7 +1109,11 @@ impl World {
                     return;
                 }
             }
-            if let Some(i) = self.parked.iter().position(|c| unsafe { engine::position(c.ptr) }.distance(at) < 4.0) {
+            if let Some(i) = self
+                .parked
+                .iter()
+                .position(|c| unsafe { engine::position(c.ptr) }.distance(at) < 4.0)
+            {
                 let car = self.parked.swap_remove(i);
                 self.cars.insert(id, car);
                 return;
@@ -1019,23 +1123,36 @@ impl World {
             {
                 let local = engine::local_ped();
                 let mine = unsafe { engine::ped_vehicle(local) };
-                let near_me = unsafe { engine::position(local) }.distance(at) < 3.0 || mine.is_some_and(|c| unsafe { engine::position(c) }.distance(at) < 3.5);
+                let near_me = unsafe { engine::position(local) }.distance(at) < 3.0
+                    || mine.is_some_and(|c| unsafe { engine::position(c) }.distance(at) < 3.5);
                 if near_me {
                     return;
                 }
             }
-            let Some(model_id) = self.models.vehicle(v.model, id, at) else { return };
+            let Some(model_id) = self.models.vehicle(v.model, id, at) else {
+                return;
+            };
             // A95: nothing of ours may stand where their car goes (c93-16: a parked car of this game was
             // tipped over by the copy made inside it). Empty, still cars within 3 m of the spot go first.
             {
                 let mine = unsafe { engine::ped_vehicle(engine::local_ped()) };
-                let keep: Vec<usize> = self.cars.values().chain(self.parked.iter()).map(|c| c.ptr).chain(self.local_cars.iter().copied()).chain(mine).collect();
+                let keep: Vec<usize> = self
+                    .cars
+                    .values()
+                    .chain(self.parked.iter())
+                    .map(|c| c.ptr)
+                    .chain(self.local_cars.iter().copied())
+                    .chain(mine)
+                    .collect();
                 let peds = engine::Pool::Peds.live();
                 for c in engine::Pool::Vehicles.live() {
                     if keep.contains(&c) || unsafe { engine::position(c) }.distance(at) > 3.0 {
                         continue;
                     }
-                    if peds.iter().any(|p| unsafe { engine::ped_vehicle(*p) } == Some(c)) {
+                    if peds
+                        .iter()
+                        .any(|p| unsafe { engine::ped_vehicle(*p) } == Some(c))
+                    {
                         continue;
                     }
                     self.amb_parked.retain(|_, (k, _, _)| k.ptr != c);
@@ -1044,23 +1161,45 @@ impl World {
                     self.spot_cleared += 1;
                 }
             }
-            let Some((ptr, params)) = veh_room().then(|| engine::create_vehicle(model_id, at, heading)).flatten() else {
+            let Some((ptr, params)) = veh_room()
+                .then(|| engine::create_vehicle(model_id, at, heading))
+                .flatten()
+            else {
                 self.detail = "game refused vehicle".into();
                 return;
             };
             let awake = unsafe { engine::add_entity_to_world_and_wake(ptr) };
             self.models.done(id);
-            self.cars.insert(id, Car { slot: engine::Pool::Vehicles.slot_of(ptr), settled: None, finished: false, ptr, model: v.model, params, born: Instant::now(), awake, seated: false, adopted: false, started: false, last_heading: None });
+            self.cars.insert(
+                id,
+                Car {
+                    slot: engine::Pool::Vehicles.slot_of(ptr),
+                    settled: None,
+                    finished: false,
+                    ptr,
+                    model: v.model,
+                    params,
+                    born: Instant::now(),
+                    awake,
+                    seated: false,
+                    adopted: false,
+                    started: false,
+                    last_heading: None,
+                },
+            );
             self.entry_wait.remove(&id);
             self.cars_made += 1;
         }
-        let (n_engine, n_brake, n_spin) = (
+        let (n_engine, n_brake, n_spin, n_apply_preset) = (
             self.native(N_SET_VEHICLE_ENGINE_ON),
             self.native(N_SET_VEHICLE_HANDBRAKE),
             self.native(N_SET_ENTITY_ANGULAR_VELOCITY),
+            self.native(N_APPLY_VEHICLE_PRESET_BY_HASH),
         );
         let (mut err_max, mut snaps) = (self.car_err_max, 0u64);
-        let Some(car) = self.cars.get_mut(&id) else { return };
+        let Some(car) = self.cars.get_mut(&id) else {
+            return;
+        };
         if !car.live() {
             return;
         }
@@ -1078,6 +1217,18 @@ impl World {
             }
             if car.born.elapsed() < Duration::from_millis(500) {
                 return;
+            }
+            // Apply vehicle preset (color/parts) immediately when we have one for this player's car,
+            // and whenever it changes. This ensures remote players see the correct color without
+            // waiting for the 500 ms veh_preset_tick interval + 1500 ms settle delay.
+            if let Some(want) = self.car_preset_want.get(&id).copied() {
+                if veh_preset(car.ptr) != want {
+                    if let Some(n) = n_apply_preset {
+                        let h = Handle(engine::script_handle(car.ptr));
+                        cmd::invoke(n, Args::new().handle(h).u32(want), 0);
+                        VEH_PRESETS_APPLIED.fetch_add(1, Relaxed);
+                    }
+                }
             }
             // Occupancy as the game reports it, every tick (not the seat call's own answer).
             let inside = engine::ped_vehicle(body) == Some(car.ptr);
@@ -1115,22 +1266,35 @@ impl World {
                     car.started = true;
                     let h = Handle(engine::script_handle(car.ptr));
                     if let Some(f) = n_engine {
-                        cmd::invoke(f, Args::new().handle(h).bool(true).bool(true).bool(false), 0);
+                        cmd::invoke(
+                            f,
+                            Args::new().handle(h).bool(true).bool(true).bool(false),
+                            0,
+                        );
                     }
                     if let Some(f) = n_brake {
                         cmd::invoke(f, Args::new().handle(h).bool(false), 0);
                     }
                 }
                 // Their velocity, plus a correction that closes the gap over ~0.5 s.
-                let base = if v.vel.iter().any(|c| c.abs() > 0.01) { v.vel } else { vel_hint };
+                let base = if v.vel.iter().any(|c| c.abs() > 0.01) {
+                    v.vel
+                } else {
+                    vel_hint
+                };
                 // A111: their car stands and ours stands on its spot: leave it to the game. A velocity and a
                 // spin forced on a standing car every tick made it an unyielding object that shoved a player
                 // who walked into it, climbed on it or opened its door.
                 {
-                    let their_speed = (base[0] * base[0] + base[1] * base[1] + base[2] * base[2]).sqrt();
+                    let their_speed =
+                        (base[0] * base[0] + base[1] * base[1] + base[2] * base[2]).sqrt();
                     let mut h = heading - engine::heading(car.ptr);
-                    while h > std::f32::consts::PI { h -= std::f32::consts::TAU; }
-                    while h < -std::f32::consts::PI { h += std::f32::consts::TAU; }
+                    while h > std::f32::consts::PI {
+                        h -= std::f32::consts::TAU;
+                    }
+                    while h < -std::f32::consts::PI {
+                        h += std::f32::consts::TAU;
+                    }
                     if their_speed < 0.3 && err < 0.5 && h.abs() < 0.12 {
                         car.last_heading = Some((heading, Instant::now()));
                         CAR_REST_TICKS.fetch_add(1, Relaxed);
@@ -1149,19 +1313,33 @@ impl World {
                 // setting the heading every tick, which jerks the car and can kill its speed.
                 let cur = engine::heading(car.ptr);
                 let mut herr = heading - cur;
-                while herr > std::f32::consts::PI { herr -= std::f32::consts::TAU; }
-                while herr < -std::f32::consts::PI { herr += std::f32::consts::TAU; }
+                while herr > std::f32::consts::PI {
+                    herr -= std::f32::consts::TAU;
+                }
+                while herr < -std::f32::consts::PI {
+                    herr += std::f32::consts::TAU;
+                }
                 let turn = car.last_heading.map_or(0.0, |(h0, t0): (f32, Instant)| {
                     let mut d = heading - h0;
-                    while d > std::f32::consts::PI { d -= std::f32::consts::TAU; }
-                    while d < -std::f32::consts::PI { d += std::f32::consts::TAU; }
+                    while d > std::f32::consts::PI {
+                        d -= std::f32::consts::TAU;
+                    }
+                    while d < -std::f32::consts::PI {
+                        d += std::f32::consts::TAU;
+                    }
                     d / t0.elapsed().as_secs_f32().max(0.01)
                 });
                 car.last_heading = Some((heading, Instant::now()));
                 let yaw = (turn + herr * 4.0).clamp(-4.0, 4.0);
                 match n_spin {
                     Some(f) if herr.abs() < 0.6 => {
-                        cmd::invoke(f, Args::new().handle(Handle(engine::script_handle(car.ptr))).vec3(Vec3::new(0.0, 0.0, yaw)), 0);
+                        cmd::invoke(
+                            f,
+                            Args::new()
+                                .handle(Handle(engine::script_handle(car.ptr)))
+                                .vec3(Vec3::new(0.0, 0.0, yaw)),
+                            0,
+                        );
                     }
                     _ => {
                         engine::set_entity_heading(car.ptr, cur + herr * 0.5);
@@ -1183,12 +1361,21 @@ impl World {
             for p in peers.iter() {
                 let was = self.peer_dead.insert(p.id, p.dead);
                 if p.dead && was == Some(false) {
-                    let ours = self.hit_on.get(&p.id).is_some_and(|t| t.elapsed() < Duration::from_secs(3));
-                    lines.push(if ours { format!("You killed {}", p.name) } else { format!("{} died", p.name) });
+                    let ours = self
+                        .hit_on
+                        .get(&p.id)
+                        .is_some_and(|t| t.elapsed() < Duration::from_secs(3));
+                    lines.push(if ours {
+                        format!("You killed {}", p.name)
+                    } else {
+                        format!("{} died", p.name)
+                    });
                 }
             }
-            self.peer_dead.retain(|id, _| peers.iter().any(|p| p.id == *id));
-            self.hit_on.retain(|_, t| t.elapsed() < Duration::from_secs(10));
+            self.peer_dead
+                .retain(|id, _| peers.iter().any(|p| p.id == *id));
+            self.hit_on
+                .retain(|_, t| t.elapsed() < Duration::from_secs(10));
             if !lines.is_empty() {
                 self.deaths_announced += lines.len() as u64;
                 self.last_death_msg = lines.join(" / ");
@@ -1229,36 +1416,121 @@ impl World {
             if !dead && unsafe { engine::ped_vehicle(local) }.is_none() {
                 let here = unsafe { engine::position(local) };
                 let v = unsafe { engine::velocity(local) }.unwrap_or(Vec3::new(0.0, 0.0, 0.0));
-                let jumped = self.jolt_last.is_some_and(|(p, t)| t.elapsed() < Duration::from_millis(150) && p.distance(here) > 1.5);
+                let jumped = self.jolt_last.is_some_and(|(p, t)| {
+                    t.elapsed() < Duration::from_millis(150) && p.distance(here) > 1.5
+                });
                 let thrown = v.x.hypot(v.y) > 9.0 || v.z > 6.0;
-                if (jumped || thrown) && self.jolt_at.is_none_or(|t| t.elapsed() >= Duration::from_millis(700)) {
+                if (jumped || thrown)
+                    && self
+                        .jolt_at
+                        .is_none_or(|t| t.elapsed() >= Duration::from_millis(700))
+                {
                     self.jolt_at = Some(Instant::now());
-                    let near = |it: &mut dyn Iterator<Item = usize>| it.map(|p| unsafe { engine::position(p) }.distance(here)).fold(f32::INFINITY, f32::min);
-                    let car = near(&mut self.amb_cars.values().map(|(c, _, _)| c.ptr).chain(self.amb_parked.values().map(|(c, _, _)| c.ptr)).chain(self.cars.values().map(|c| c.ptr)));
-                    let ped = near(&mut self.amb_peds.values().map(|(a, _, _, _)| a.ptr).chain(self.actors.values().map(|a| a.ptr)));
+                    let near = |it: &mut dyn Iterator<Item = usize>| {
+                        it.map(|p| unsafe { engine::position(p) }.distance(here))
+                            .fold(f32::INFINITY, f32::min)
+                    };
+                    let car = near(
+                        &mut self
+                            .amb_cars
+                            .values()
+                            .map(|(c, _, _)| c.ptr)
+                            .chain(self.amb_parked.values().map(|(c, _, _)| c.ptr))
+                            .chain(self.cars.values().map(|c| c.ptr)),
+                    );
+                    let ped = near(
+                        &mut self
+                            .amb_peds
+                            .values()
+                            .map(|(a, _, _, _)| a.ptr)
+                            .chain(self.actors.values().map(|a| a.ptr)),
+                    );
                     JOLTS.fetch_add(1, Relaxed);
                     if let Ok(mut n) = JOLT_NOTE.lock() {
                         *n = format!("{} speed={:.1} up={:.1} nearest_car_copy={car:.1}m nearest_ped_copy={ped:.1}m", if jumped { "jump" } else { "thrown" }, v.x.hypot(v.y), v.z);
                     }
-                    if car < 4.0 { JOLTS_BY_CAR.fetch_add(1, Relaxed); } else if ped < 1.5 { JOLTS_BY_PED.fetch_add(1, Relaxed); }
+                    if car < 4.0 {
+                        JOLTS_BY_CAR.fetch_add(1, Relaxed);
+                    } else if ped < 1.5 {
+                        JOLTS_BY_PED.fetch_add(1, Relaxed);
+                    }
                 }
                 // Moved without being thrown: a standing player sliding along at walking pace (c93-42: 8-11 m in
                 // 10 s with no jolt counted). Counted per tick with what was nearest.
                 if v.x.hypot(v.y) > 0.4 {
-                    let near = |it: &mut dyn Iterator<Item = usize>| it.map(|p| unsafe { engine::position(p) }.distance(here)).fold(f32::INFINITY, f32::min);
-                    let car = near(&mut self.amb_cars.values().map(|(c, _, _)| c.ptr).chain(self.amb_parked.values().map(|(c, _, _)| c.ptr)).chain(self.cars.values().map(|c| c.ptr)));
-                    let ped = near(&mut self.amb_peds.values().map(|(a, _, _, _)| a.ptr).chain(self.actors.values().map(|a| a.ptr)));
+                    let near = |it: &mut dyn Iterator<Item = usize>| {
+                        it.map(|p| unsafe { engine::position(p) }.distance(here))
+                            .fold(f32::INFINITY, f32::min)
+                    };
+                    let car = near(
+                        &mut self
+                            .amb_cars
+                            .values()
+                            .map(|(c, _, _)| c.ptr)
+                            .chain(self.amb_parked.values().map(|(c, _, _)| c.ptr))
+                            .chain(self.cars.values().map(|c| c.ptr)),
+                    );
+                    let ped = near(
+                        &mut self
+                            .amb_peds
+                            .values()
+                            .map(|(a, _, _, _)| a.ptr)
+                            .chain(self.actors.values().map(|a| a.ptr)),
+                    );
                     MOVE_TICKS.fetch_add(1, Relaxed);
                     // Nearest of every ped and vehicle in the game, ours or the title's own, with what it is.
-                    let kind_ped = |w: &World, p: usize| if w.amb_peds.values().any(|(a, _, _, _)| a.ptr == p) { "copy" } else if w.actors.values().any(|a| a.ptr == p) { "player-body" } else { "own-npc" };
-                    let kind_car = |w: &World, c: usize| if w.amb_cars.values().any(|(k, _, _)| k.ptr == c) { "traffic-copy" } else if w.amb_parked.values().any(|(k, _, _)| k.ptr == c) { "parked-copy" } else if w.cars.values().any(|k| k.ptr == c) { "player-car" } else { "own-car" };
-                    let np = engine::Pool::Peds.live().into_iter().filter(|p| *p != local).map(|p| (unsafe { engine::position(p) }.distance(here), p)).min_by(|a, b| a.0.total_cmp(&b.0));
-                    let nc = engine::Pool::Vehicles.live().into_iter().map(|c| (unsafe { engine::position(c) }.distance(here), c)).min_by(|a, b| a.0.total_cmp(&b.0));
+                    let kind_ped = |w: &World, p: usize| {
+                        if w.amb_peds.values().any(|(a, _, _, _)| a.ptr == p) {
+                            "copy"
+                        } else if w.actors.values().any(|a| a.ptr == p) {
+                            "player-body"
+                        } else {
+                            "own-npc"
+                        }
+                    };
+                    let kind_car = |w: &World, c: usize| {
+                        if w.amb_cars.values().any(|(k, _, _)| k.ptr == c) {
+                            "traffic-copy"
+                        } else if w.amb_parked.values().any(|(k, _, _)| k.ptr == c) {
+                            "parked-copy"
+                        } else if w.cars.values().any(|k| k.ptr == c) {
+                            "player-car"
+                        } else {
+                            "own-car"
+                        }
+                    };
+                    let np = engine::Pool::Peds
+                        .live()
+                        .into_iter()
+                        .filter(|p| *p != local)
+                        .map(|p| (unsafe { engine::position(p) }.distance(here), p))
+                        .min_by(|a, b| a.0.total_cmp(&b.0));
+                    let nc = engine::Pool::Vehicles
+                        .live()
+                        .into_iter()
+                        .map(|c| (unsafe { engine::position(c) }.distance(here), c))
+                        .min_by(|a, b| a.0.total_cmp(&b.0));
                     let (pd, pk) = np.map_or((f32::INFINITY, "-"), |(d, p)| (d, kind_ped(self, p)));
-                    let (cd, ck, cv) = nc.map_or((f32::INFINITY, "-", 0.0), |(d, c)| (d, kind_car(self, c), unsafe { engine::velocity(c) }.map_or(0.0, |v| v.x.hypot(v.y))));
-                    if pd < 1.3 { MOVE_BY_PED.fetch_add(1, Relaxed); } else if cd < 3.5 { MOVE_BY_CAR.fetch_add(1, Relaxed); }
+                    let (cd, ck, cv) = nc.map_or((f32::INFINITY, "-", 0.0), |(d, c)| {
+                        (
+                            d,
+                            kind_car(self, c),
+                            unsafe { engine::velocity(c) }.map_or(0.0, |v| v.x.hypot(v.y)),
+                        )
+                    });
+                    if pd < 1.3 {
+                        MOVE_BY_PED.fetch_add(1, Relaxed);
+                    } else if cd < 3.5 {
+                        MOVE_BY_CAR.fetch_add(1, Relaxed);
+                    }
                     if let Ok(mut m) = MOVE_KINDS.lock() {
-                        let key = if pd < 1.3 { format!("ped:{pk}") } else if cd < 3.5 { format!("car:{ck}") } else { "nothing-near".to_string() };
+                        let key = if pd < 1.3 {
+                            format!("ped:{pk}")
+                        } else if cd < 3.5 {
+                            format!("car:{ck}")
+                        } else {
+                            "nothing-near".to_string()
+                        };
                         *m.entry(key).or_insert(0) += 1;
                     }
                     if let Ok(mut n) = MOVE_NOTE.lock() {
@@ -1271,7 +1543,10 @@ impl World {
                 self.jolt_last = None;
             }
             // A70 diagnostics: the three nearest vehicles (model low 32 bits, position), every 5 s.
-            if self.near_read.is_none_or(|t| t.elapsed() >= Duration::from_secs(5)) {
+            if self
+                .near_read
+                .is_none_or(|t| t.elapsed() >= Duration::from_secs(5))
+            {
                 self.near_read = Some(Instant::now());
                 let me = unsafe { engine::position(local) };
                 let mut near: Vec<(f32, usize)> = engine::Pool::Vehicles
@@ -1286,7 +1561,15 @@ impl World {
                     .map(|(d, c)| {
                         let at = unsafe { engine::position(*c) };
                         let h = unsafe { engine::heading(*c) };
-                        format!("{:08x}@({:.1},{:.1},{:.1}) h{:.2} {:.0}m", unsafe { engine::model_of(*c) } as u32, at.x, at.y, at.z, h, d)
+                        format!(
+                            "{:08x}@({:.1},{:.1},{:.1}) h{:.2} {:.0}m",
+                            unsafe { engine::model_of(*c) } as u32,
+                            at.x,
+                            at.y,
+                            at.z,
+                            h,
+                            d
+                        )
                     })
                     .collect::<Vec<_>>()
                     .join(" ");
@@ -1338,7 +1621,13 @@ impl World {
                 self.suppress_ticks += 1;
                 // Density multipliers only stop new spawns: clear our own traffic already near us (up to 2
                 // cars, with their occupants, every 0.5 s) so the host's cars aren't doubled by ours.
-                if !claiming && clear_local_traffic() && TEST_AMB_PARTS_OFF.load(Relaxed) & 4 == 0 && self.clear_last.is_none_or(|t| t.elapsed() >= Duration::from_millis(500)) {
+                if !claiming
+                    && clear_local_traffic()
+                    && TEST_AMB_PARTS_OFF.load(Relaxed) & 4 == 0
+                    && self
+                        .clear_last
+                        .is_none_or(|t| t.elapsed() >= Duration::from_millis(500))
+                {
                     self.clear_last = Some(Instant::now());
                     crumb("clear-traffic");
                     self.clear_local_traffic(local, 2);
@@ -1365,7 +1654,11 @@ impl World {
             if ambient_peds_on() {
                 self.ambient_peds_tick(suppress);
             }
-            if self.test_ambient_echo && self.ambient_echo_last.is_none_or(|t| t.elapsed() >= Duration::from_millis(200)) {
+            if self.test_ambient_echo
+                && self
+                    .ambient_echo_last
+                    .is_none_or(|t| t.elapsed() >= Duration::from_millis(200))
+            {
                 self.ambient_echo_last = Some(Instant::now());
                 let mut echo = self.ambient_scan(48);
                 for e in echo.iter_mut() {
@@ -1377,13 +1670,20 @@ impl World {
                 }
                 ambient_apply(&echo);
                 // The echo is its own host: its captured outfits arrive as if relayed (B111's path).
-                if let (Ok(mut out), Ok(mut inn)) = (super::AMBIENT_OUTFITS_OUT.lock(), super::AMBIENT_OUTFITS_IN.lock()) {
+                if let (Ok(mut out), Ok(mut inn)) = (
+                    super::AMBIENT_OUTFITS_OUT.lock(),
+                    super::AMBIENT_OUTFITS_IN.lock(),
+                ) {
                     for (k, items) in out.drain(..) {
                         inn.insert(k, items);
                     }
                 }
             }
-            if self.test_ambient_scan && self.ambient_scan_last.is_none_or(|t| t.elapsed() >= Duration::from_secs(5)) {
+            if self.test_ambient_scan
+                && self
+                    .ambient_scan_last
+                    .is_none_or(|t| t.elapsed() >= Duration::from_secs(5))
+            {
                 self.ambient_scan_last = Some(Instant::now());
                 let n = self.ambient_scan(48).len();
                 self.ambient_reports += 1;
@@ -1395,7 +1695,11 @@ impl World {
                     self.menu.log = Some(self.paint.log.remove(0));
                 }
             }
-            let pct = if max > 0.0 { (h / max * 100.0).clamp(0.0, 100.0).round() as u16 } else { 0 };
+            let pct = if max > 0.0 {
+                (h / max * 100.0).clamp(0.0, 100.0).round() as u16
+            } else {
+                0
+            };
             super::LOCAL_MODEL.store(unsafe { engine::model_of(local) }, Relaxed);
             // A78: what we hold (HUD's hash) and whether we aim.
             // A98: the item's own hash where we can tell it (the HUD value is slot0 ^ slot1 and no body can be
@@ -1408,13 +1712,19 @@ impl World {
                 Some((_, f)) if aiming => {
                     let yaw = (-f[0]).atan2(f[1]);
                     let pitch = f[2].clamp(-1.0, 1.0).asin();
-                    super::LOCAL_AIM.store(1u64 << 63 | (yaw.to_bits() as u64) << 16 | super::pitch_byte(pitch) as u64, Relaxed);
+                    super::LOCAL_AIM.store(
+                        1u64 << 63 | (yaw.to_bits() as u64) << 16 | super::pitch_byte(pitch) as u64,
+                        Relaxed,
+                    );
                 }
                 _ => super::LOCAL_AIM.store(0, Relaxed),
             }
             // A102: jumping, climbing/vaulting, crouched (bits 33..35; real.rs turns them into state flags).
             let me_h = Handle(unsafe { engine::script_handle(local) });
-            let ask = |w: &mut World, hash: u64| w.native(hash).is_some_and(|n| unsafe { cmd::invoke(n, Args::new().handle(me_h), 1).bool() });
+            let ask = |w: &mut World, hash: u64| {
+                w.native(hash)
+                    .is_some_and(|n| unsafe { cmd::invoke(n, Args::new().handle(me_h), 1).bool() })
+            };
             let jumping = ask(self, N_IS_PED_JUMPING);
             let climbing = ask(self, N_IS_PED_CLIMBING) || ask(self, N_IS_PED_VAULTING);
             let ducking = ask(self, N_IS_PED_DUCKING);
@@ -1422,30 +1732,55 @@ impl World {
                 SELF_SHOOTING_TICKS.fetch_add(1, Relaxed);
             }
             super::LOCAL_WEAPON.store(
-                1u64 << 63 | (ducking as u64) << 35 | (climbing as u64) << 34 | (jumping as u64) << 33 | (aiming as u64) << 32 | held as u64,
+                1u64 << 63
+                    | (ducking as u64) << 35
+                    | (climbing as u64) << 34
+                    | (jumping as u64) << 33
+                    | (aiming as u64) << 32
+                    | held as u64,
                 Relaxed,
             );
             // A78/B103: a drop in the held weapon's ammo is a shot we fired.
             // The command takes the item's 16-byte inventory key by pointer, not the weapon hash
             // (passing the hash crashed the game the moment a gun was drawn, 0.0.41-0.0.43).
-            let key = (held != 0 && held != 0x5595_784F).then(|| unsafe {
-                let inv = engine::inventory(local);
-                let item = if inv == 0 { 0 } else { engine::find_item(inv, held) };
-                (item != 0).then(|| {
-                    let k0 = engine::rd::<u64>(item + viper_rt::layout::game::inventory::ITEM_KEY);
-                    let k1 = engine::rd::<u64>(item + viper_rt::layout::game::inventory::ITEM_KEY + 8);
-                    [(k0 >> 32) as u32, k0 as u32, (k1 >> 32) as u32, k1 as u32]
+            let key = (held != 0 && held != 0x5595_784F)
+                .then(|| unsafe {
+                    let inv = engine::inventory(local);
+                    let item = if inv == 0 {
+                        0
+                    } else {
+                        engine::find_item(inv, held)
+                    };
+                    (item != 0).then(|| {
+                        let k0 =
+                            engine::rd::<u64>(item + viper_rt::layout::game::inventory::ITEM_KEY);
+                        let k1 = engine::rd::<u64>(
+                            item + viper_rt::layout::game::inventory::ITEM_KEY + 8,
+                        );
+                        [(k0 >> 32) as u32, k0 as u32, (k1 >> 32) as u32, k1 as u32]
+                    })
                 })
-            }).flatten();
+                .flatten();
             if let Some(key) = key {
                 let ammo = unsafe {
-                    cmd::call(&g::GET_AMMO_IN_PED_WEAPON, Args::new().handle(Handle(engine::script_handle(local))).ptr(key.as_ptr()), 1).i32()
+                    cmd::call(
+                        &g::GET_AMMO_IN_PED_WEAPON,
+                        Args::new()
+                            .handle(Handle(engine::script_handle(local)))
+                            .ptr(key.as_ptr()),
+                        1,
+                    )
+                    .i32()
                 };
                 if let Some((w, before)) = self.last_ammo {
                     if w == held && ammo < before && before - ammo <= 8 {
                         let at = unsafe { engine::position(local) };
                         let h = unsafe { engine::heading(local) };
-                        let shot = ([at.x as f64, at.y as f64, at.z as f64 + 0.6], shot_dir(at, h, cam_aim), held);
+                        let shot = (
+                            [at.x as f64, at.y as f64, at.z as f64 + 0.6],
+                            shot_dir(at, h, cam_aim),
+                            held,
+                        );
                         if let Ok(mut q) = super::LOCAL_SHOTS.lock() {
                             for _ in 0..(before - ammo).min(4) {
                                 q.push(shot);
@@ -1459,20 +1794,31 @@ impl World {
             } else {
                 self.last_ammo = None;
             }
-            if self.outfit_read.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
+            if self
+                .outfit_read
+                .is_none_or(|t| t.elapsed() >= Duration::from_secs(1))
+            {
                 self.outfit_read = Some(Instant::now());
                 if let Some(items) = unsafe { read_outfit(local) } {
                     if let Ok(mut o) = super::LOCAL_OUTFIT.lock() {
                         if *o != items {
                             // Logged when it changes (A77 tests replay it with revived-bot --outfit).
-                            let list: Vec<String> = items.iter().map(|[h, v]| format!("{h:08x}:{v}")).collect();
-                            self.menu.log = Some(format!("local outfit ({} items): {}", items.len(), list.join(",")));
+                            let list: Vec<String> =
+                                items.iter().map(|[h, v]| format!("{h:08x}:{v}")).collect();
+                            self.menu.log = Some(format!(
+                                "local outfit ({} items): {}",
+                                items.len(),
+                                list.join(",")
+                            ));
                         }
                         *o = items;
                     }
                 }
             }
-            super::LOCAL_LIFE.store(super::LIFE_VALID | pct | if dead { super::LIFE_DEAD } else { 0 }, Relaxed);
+            super::LOCAL_LIFE.store(
+                super::LIFE_VALID | pct | if dead { super::LIFE_DEAD } else { 0 },
+                Relaxed,
+            );
             // Death announcer (local): who killed us, if a player's hit landed in the last 8 s (a90-01: with a
             // 3 s window, 3 of 5 deaths from a bot's hits came out as "You died").
             if dead && !self.local_was_dead && death_alerts() {
@@ -1493,7 +1839,9 @@ impl World {
             // A79: hits other players' shots did to us (shooter decides): our own health drops the
             // game's way, so death, ragdoll and the death cam follow and DEAD goes out as usual.
             if let Some((dmg, every)) = self.test_hit_self {
-                if self.test_hit_last.is_none_or(|t| t.elapsed().as_secs_f32() >= every)
+                if self
+                    .test_hit_last
+                    .is_none_or(|t| t.elapsed().as_secs_f32() >= every)
                     && INTERACTIVE.load(Relaxed)
                     && !self.actors.is_empty()
                 {
@@ -1503,7 +1851,10 @@ impl World {
                     }
                 }
             }
-            let hits: Vec<(u8, u16)> = super::REMOTE_HITS.lock().map(|mut q| q.drain(..).collect()).unwrap_or_default();
+            let hits: Vec<(u8, u16)> = super::REMOTE_HITS
+                .lock()
+                .map(|mut q| q.drain(..).collect())
+                .unwrap_or_default();
             if let Some((by, _)) = hits.iter().rev().find(|(by, _)| *by != 0) {
                 self.hit_by = Some((*by, Instant::now()));
             }
@@ -1521,10 +1872,13 @@ impl World {
             if !INTERACTIVE.load(Relaxed) {
                 self.world_since = None;
             }
-            let since = INTERACTIVE.load(Relaxed).then(|| *self.world_since.get_or_insert_with(Instant::now));
+            let since = INTERACTIVE
+                .load(Relaxed)
+                .then(|| *self.world_since.get_or_insert_with(Instant::now));
             self.probe_wanted(local, since);
             self.probe_ambient_road(local, INTERACTIVE.load(Relaxed));
-            let watch_peers: Vec<(u8, String, Vec3)> = peers.iter().map(|p| (p.id, p.name.clone(), p.at)).collect();
+            let watch_peers: Vec<(u8, String, Vec3)> =
+                peers.iter().map(|p| (p.id, p.name.clone(), p.at)).collect();
             self.probe_grey(local, since, &watch_peers);
             if self.menu.log.is_none() && !self.grey.log.is_empty() {
                 self.menu.log = Some(self.grey.log.remove(0));
@@ -1557,14 +1911,33 @@ impl World {
                 self.detail = format!("test: local player killed at {at:.0} s");
             }
             if let Some((low, at, h, when)) = self.test_car {
-                if since.is_some_and(|t| t.elapsed().as_secs_f32() >= when) && !self.actors.is_empty() {
+                if since.is_some_and(|t| t.elapsed().as_secs_f32() >= when)
+                    && !self.actors.is_empty()
+                {
                     if let Some(model_id) = self.models.vehicle(low, 254, at) {
                         self.test_car = None;
                         self.models.done(254);
-                        if let Some((ptr, params)) = veh_room().then(|| engine::create_vehicle(model_id, at, h)).flatten() {
+                        if let Some((ptr, params)) = veh_room()
+                            .then(|| engine::create_vehicle(model_id, at, h))
+                            .flatten()
+                        {
                             let awake = unsafe { engine::add_entity_to_world_and_wake(ptr) };
-                            self.test_cars.push(Car { slot: engine::Pool::Vehicles.slot_of(ptr), settled: None, finished: false, ptr, model: low, params, born: Instant::now(), awake, seated: false, adopted: false, started: false, last_heading: None });
-                            self.detail = format!("test: spawned car {low:08x} at ({:.1},{:.1})", at.x, at.y);
+                            self.test_cars.push(Car {
+                                slot: engine::Pool::Vehicles.slot_of(ptr),
+                                settled: None,
+                                finished: false,
+                                ptr,
+                                model: low,
+                                params,
+                                born: Instant::now(),
+                                awake,
+                                seated: false,
+                                adopted: false,
+                                started: false,
+                                last_heading: None,
+                            });
+                            self.detail =
+                                format!("test: spawned car {low:08x} at ({:.1},{:.1})", at.x, at.y);
                         }
                     }
                 }
@@ -1612,27 +1985,47 @@ impl World {
             false
         });
         // A78/B103: other players' shots, fired by their bodies (the game's muzzle flash and sound).
-        let n_bullet = if bullet_shots() { self.native(N_SHOOT_SINGLE_BULLET_IGNORE_ENTITY) } else { None };
+        let n_bullet = if bullet_shots() {
+            self.native(N_SHOOT_SINGLE_BULLET_IGNORE_ENTITY)
+        } else {
+            None
+        };
         crumb("shots");
         let natives: BTreeMap<u64, usize> = if body_fire() {
-            [N_SET_PED_INFINITE_AMMO_CLIP, N_REFILL_AMMO_IN_CURRENT_PED_WEAPON, N_IS_PED_SHOOTING]
-                .into_iter()
-                .filter_map(|h| self.native(h).map(|n| (h, n)))
-                .collect()
+            [
+                N_SET_PED_INFINITE_AMMO_CLIP,
+                N_REFILL_AMMO_IN_CURRENT_PED_WEAPON,
+                N_IS_PED_SHOOTING,
+            ]
+            .into_iter()
+            .filter_map(|h| self.native(h).map(|n| (h, n)))
+            .collect()
         } else {
             BTreeMap::new()
         };
         // Is any body firing its own gun this tick? (the proof for A108)
         if let Some(n) = natives.get(&N_IS_PED_SHOOTING).copied() {
             for a in self.actors.values().filter(|a| a.live() && a.dressed) {
-                if unsafe { cmd::invoke(n, Args::new().handle(Handle(engine::script_handle(a.ptr))), 1).bool() } {
+                if unsafe {
+                    cmd::invoke(
+                        n,
+                        Args::new().handle(Handle(engine::script_handle(a.ptr))),
+                        1,
+                    )
+                    .bool()
+                } {
                     BODY_SHOOTING_TICKS.fetch_add(1, Relaxed);
                 }
             }
         }
-        let shots: Vec<(u8, [f64; 3], [f32; 3], u32)> = super::REMOTE_SHOTS.lock().map(|mut q| q.drain(..).collect()).unwrap_or_default();
+        let shots: Vec<(u8, [f64; 3], [f32; 3], u32)> = super::REMOTE_SHOTS
+            .lock()
+            .map(|mut q| q.drain(..).collect())
+            .unwrap_or_default();
         for (id, origin, dir, weapon) in shots {
-            let Some(actor) = self.actors.get_mut(&id).filter(|a| a.live() && a.dressed) else { continue };
+            let Some(actor) = self.actors.get_mut(&id).filter(|a| a.live() && a.dressed) else {
+                continue;
+            };
             if weapon != 0 && actor.weapon_shown == 0 {
                 unsafe { arm(actor, weapon) };
                 continue; // the gun has to be in hand first
@@ -1643,13 +2036,19 @@ impl World {
                 (origin[2] + dir[2] as f64 * 60.0) as f32,
             );
             if let Ok(mut l) = LAST_SHOT_SEEN.lock() {
-                *l = format!("dir={:.2},{:.2},{:.2} target={:.1},{:.1},{:.1}", dir[0], dir[1], dir[2], target.x, target.y, target.z);
+                *l = format!(
+                    "dir={:.2},{:.2},{:.2} target={:.1},{:.1},{:.1}",
+                    dir[0], dir[1], dir[2], target.x, target.y, target.z
+                );
             }
             let body = Handle(unsafe { engine::script_handle(actor.ptr) });
             // A108 (opt-in, REVIVED_BODY_FIRE=1): the title ignored SET_PED_SHOOTS_AT_COORD for our bodies
             // (a78-01). Try with a full, endless clip, so the body's own gun fires and plays its animation.
             if body_fire() {
-                for hash in [N_SET_PED_INFINITE_AMMO_CLIP, N_REFILL_AMMO_IN_CURRENT_PED_WEAPON] {
+                for hash in [
+                    N_SET_PED_INFINITE_AMMO_CLIP,
+                    N_REFILL_AMMO_IN_CURRENT_PED_WEAPON,
+                ] {
                     if let Some(n) = natives.get(&hash).copied() {
                         unsafe {
                             if hash == N_SET_PED_INFINITE_AMMO_CLIP {
@@ -1662,7 +2061,11 @@ impl World {
                 }
             }
             unsafe {
-                cmd::call(&g::SET_PED_SHOOTS_AT_COORD, Args::new().handle(body).vec3(target).bool(true), 0);
+                cmd::call(
+                    &g::SET_PED_SHOOTS_AT_COORD,
+                    Args::new().handle(body).vec3(target).bool(true),
+                    0,
+                );
             }
             // A78: the game ignores SET_PED_SHOOTS_AT_COORD for our bodies (a78-01: ammo never drops), so fire
             // a real bullet from just in front of the body along their aim: tracer, sound and impacts play here.
@@ -1677,14 +2080,22 @@ impl World {
                     let h = (-fx).atan2(fy);
                     unsafe { engine::set_ped_heading(actor.ptr, h) };
                     actor.aim = Some((h, Instant::now() + Duration::from_millis(1500)));
-                    let from = Vec3::new(at.x + fx * 0.5 + fy * 0.2, at.y + fy * 0.5 - fx * 0.2, at.z + 0.45);
+                    let from = Vec3::new(
+                        at.x + fx * 0.5 + fy * 0.2,
+                        at.y + fy * 0.5 - fx * 0.2,
+                        at.z + 0.45,
+                    );
                     // Runner proof (REVIVED_TEST_BULLET_AT_ME=damage): aim at the local player with damage,
                     // so our health dropping shows the bullet is real.
                     let (from, target, damage) = match test_bullet_at_me() {
                         Some(d) => {
                             // Straight down from 2.5 m above us: nothing in the way.
                             let me = unsafe { engine::position(engine::local_ped()) };
-                            (Vec3::new(me.x + 0.2, me.y, me.z + 2.5), Vec3::new(me.x, me.y, me.z), d)
+                            (
+                                Vec3::new(me.x + 0.2, me.y, me.z + 2.5),
+                                Vec3::new(me.x, me.y, me.z),
+                                d,
+                            )
                         }
                         None => (from, target, 0),
                     };
@@ -1715,7 +2126,8 @@ impl World {
             }
             self.shots_played += 1;
             // A116: a remote player's shot; on the world host the NPCs near it are made to run (below).
-            self.scares.push((actor.ptr, unsafe { engine::position(actor.ptr) }));
+            self.scares
+                .push((actor.ptr, unsafe { engine::position(actor.ptr) }));
             // Proof the game fired: the body's own ammo drops (checked against the last read).
             if let Some(n) = unsafe { ammo_of(actor.ptr, actor.weapon_shown) } {
                 if let Some(before) = actor.ammo_seen {
@@ -1732,14 +2144,23 @@ impl World {
         self.parked.iter_mut().for_each(Car::params_cleanup);
         self.test_cars.retain(|c| c.live());
         self.test_cars.iter_mut().for_each(Car::params_cleanup);
-        let gone: Vec<u8> = self.cars.keys().copied().filter(|id| !peers.iter().any(|p| p.id == *id)).collect();
+        let gone: Vec<u8> = self
+            .cars
+            .keys()
+            .copied()
+            .filter(|id| !peers.iter().any(|p| p.id == *id))
+            .collect();
         for id in gone {
             if let Some(car) = self.cars.remove(&id) {
                 car.remove();
             }
         }
         let n_stand_still = self.native(N_TASK_STAND_STILL);
-        let (n_jump, n_climb, n_duck) = (self.native(N_TASK_JUMP), self.native(N_TASK_CLIMB), self.native(N_TASK_DUCK));
+        let (n_jump, n_climb, n_duck) = (
+            self.native(N_TASK_JUMP),
+            self.native(N_TASK_CLIMB),
+            self.native(N_TASK_DUCK),
+        );
         for p in peers.iter_mut() {
             p.tag = None;
             if !local_ok {
@@ -1763,14 +2184,20 @@ impl World {
                     continue;
                 }
                 let own_model = remote.is_none();
-                let have_outfit = super::REMOTE_OUTFITS.lock().is_ok_and(|m| m.get(&p.id).is_some_and(|o| !o.is_empty()));
+                let have_outfit = super::REMOTE_OUTFITS
+                    .lock()
+                    .is_ok_and(|m| m.get(&p.id).is_some_and(|o| !o.is_empty()));
                 if !own_model && !have_outfit && waited < Duration::from_secs(15) {
                     // A different character with no outfit yet would be invisible: wait for it.
                     self.models.wait(p.id);
                     self.detail = format!("waiting for #{}'s outfit", p.id);
                     continue;
                 }
-                let (own_model, remote) = if !own_model && !have_outfit { (true, None) } else { (own_model, remote) };
+                let (own_model, remote) = if !own_model && !have_outfit {
+                    (true, None)
+                } else {
+                    (own_model, remote)
+                };
                 let hash = remote.unwrap_or(local_hash);
                 let _ = own_model;
                 if let Some(model) =
@@ -1785,7 +2212,7 @@ impl World {
                             ptr,
                             generation,
                             outfit: None,
-                        outfit_applied: None,
+                            outfit_applied: None,
                             origin: p.at,
                             last_goal: None,
                             off_since: None,
@@ -1811,7 +2238,10 @@ impl World {
                             self.remote_models += 1;
                         }
                         // Their own outfit when it has arrived; else (same model only) ours for now.
-                        let theirs = super::REMOTE_OUTFITS.lock().ok().and_then(|m| m.get(&p.id).cloned());
+                        let theirs = super::REMOTE_OUTFITS
+                            .lock()
+                            .ok()
+                            .and_then(|m| m.get(&p.id).cloned());
                         match theirs {
                             Some(items) if !items.is_empty() => {
                                 actor.stream_items(&items);
@@ -1834,7 +2264,12 @@ impl World {
             }
             if let Some(actor) = self.actors.get_mut(&p.id) {
                 if !actor.own_outfit && actor.outfit.is_none() && actor.live() {
-                    if let Some(items) = super::REMOTE_OUTFITS.lock().ok().and_then(|m| m.get(&p.id).cloned()).filter(|i| !i.is_empty()) {
+                    if let Some(items) = super::REMOTE_OUTFITS
+                        .lock()
+                        .ok()
+                        .and_then(|m| m.get(&p.id).cloned())
+                        .filter(|i| !i.is_empty())
+                    {
                         actor.stream_items(&items);
                         actor.own_outfit = true;
                         self.own_outfits += 1;
@@ -1860,15 +2295,33 @@ impl World {
                             let (_, _, refs) = outfit_unpack(&items);
                             if let Some(r) = refs.last().copied() {
                                 let (lo, hi) = (r[0] as u64 | (r[1] as u64) << 32, r[2] as u64);
-                                match self.body_extra.get(&p.id).copied().filter(|(q, _, _)| *q == r) {
+                                match self
+                                    .body_extra
+                                    .get(&p.id)
+                                    .copied()
+                                    .filter(|(q, _, _)| *q == r)
+                                {
                                     None => {
                                         // SAFETY: the title's own call (as its script outfit request makes it).
                                         let ok = unsafe { preset_stream(r) };
-                                        body_ref_note(format!("#{} stream={ok} mode={}", p.id, body_ref_mode()));
-                                        self.body_extra.insert(p.id, (r, Instant::now(), if ok { 0 } else { 2 }));
+                                        body_ref_note(format!(
+                                            "#{} stream={ok} mode={}",
+                                            p.id,
+                                            body_ref_mode()
+                                        ));
+                                        self.body_extra.insert(
+                                            p.id,
+                                            (r, Instant::now(), if ok { 0 } else { 2 }),
+                                        );
                                     }
                                     Some((_, since, 0)) => unsafe {
-                                        if cmd::call(&g::OUTFIT_REQUEST_IS_LOADED, Args::new().u64(lo).u64(hi), 1).bool() {
+                                        if cmd::call(
+                                            &g::OUTFIT_REQUEST_IS_LOADED,
+                                            Args::new().u64(lo).u64(hi),
+                                            1,
+                                        )
+                                        .bool()
+                                        {
                                             let ok = if body_ref_mode() == 3 {
                                                 // The asset is in memory: dress the body again, this time with
                                                 // the reference in its outfit.
@@ -1880,10 +2333,22 @@ impl World {
                                                 actor.stream_items(&items);
                                                 true
                                             } else {
-                                                cmd::call(&g::PED_APPLY_OUTFIT_REQUEST, Args::new().handle(Handle(engine::script_handle(actor.ptr))).u64(lo).u64(hi).bool(body_ref_mode() == 2), 1).bool()
+                                                cmd::call(
+                                                    &g::PED_APPLY_OUTFIT_REQUEST,
+                                                    Args::new()
+                                                        .handle(Handle(engine::script_handle(
+                                                            actor.ptr,
+                                                        )))
+                                                        .u64(lo)
+                                                        .u64(hi)
+                                                        .bool(body_ref_mode() == 2),
+                                                    1,
+                                                )
+                                                .bool()
                                             };
                                             body_ref_note(format!("#{} loaded_after={:.1}s mode={} done={ok} refs_set={}", p.id, since.elapsed().as_secs_f32(), body_ref_mode(), OUTFIT_REFS_SET.load(Relaxed)));
-                                            self.body_extra.insert(p.id, (r, since, if ok { 1 } else { 2 }));
+                                            self.body_extra
+                                                .insert(p.id, (r, since, if ok { 1 } else { 2 }));
                                             BODY_EXTRAS_APPLIED.fetch_add(ok as u64, Relaxed);
                                         } else if since.elapsed() > Duration::from_secs(25) {
                                             body_ref_note(format!("#{} not_loaded_in_25s", p.id));
@@ -1914,7 +2379,11 @@ impl World {
                             let want = actor.weapon_shown;
                             // A123 (c93-74 m3: the body still showed the pistol 41 s after its player had put
                             // it away): the same check for "nothing in hand", which was never looked at.
-                            if want == 0 && actor.arm_check.is_none_or(|t| t.elapsed() >= Duration::from_millis(1500)) {
+                            if want == 0
+                                && actor
+                                    .arm_check
+                                    .is_none_or(|t| t.elapsed() >= Duration::from_millis(1500))
+                            {
                                 actor.arm_check = Some(Instant::now());
                                 let have = unsafe { held_item(actor.ptr) };
                                 if have == 0 || have == UNARMED || !engine::weapon_exists(have) {
@@ -1923,12 +2392,24 @@ impl World {
                                     actor.arm_retries += 1;
                                     UNARM_RETRIES.fetch_add(1, Relaxed);
                                     unsafe {
-                                        cmd::call(&g::SET_CURRENT_PED_WEAPON, Args::new().handle(Handle(engine::script_handle(actor.ptr))).u32(UNARMED).bool(true), 0);
+                                        cmd::call(
+                                            &g::SET_CURRENT_PED_WEAPON,
+                                            Args::new()
+                                                .handle(Handle(engine::script_handle(actor.ptr)))
+                                                .u32(UNARMED)
+                                                .bool(true),
+                                            0,
+                                        );
                                         put_away(actor.ptr);
                                     }
                                 }
                             }
-                            if want != 0 && engine::weapon_exists(want) && actor.arm_check.is_none_or(|t| t.elapsed() >= Duration::from_millis(1500)) {
+                            if want != 0
+                                && engine::weapon_exists(want)
+                                && actor
+                                    .arm_check
+                                    .is_none_or(|t| t.elapsed() >= Duration::from_millis(1500))
+                            {
                                 actor.arm_check = Some(Instant::now());
                                 let have = unsafe { held_item(actor.ptr) };
                                 if have == want {
@@ -1938,9 +2419,17 @@ impl World {
                                     cmd_file::ARM_RETRIES.fetch_add(1, Relaxed);
                                     unsafe {
                                         let body = Handle(engine::script_handle(actor.ptr));
-                                        cmd::call(&g::SET_CURRENT_PED_WEAPON, Args::new().handle(body).u32(want).bool(true), 0);
+                                        cmd::call(
+                                            &g::SET_CURRENT_PED_WEAPON,
+                                            Args::new().handle(body).u32(want).bool(true),
+                                            0,
+                                        );
                                         let inv = engine::inventory(actor.ptr);
-                                        let item = if inv == 0 { 0 } else { engine::find_item(inv, want) };
+                                        let item = if inv == 0 {
+                                            0
+                                        } else {
+                                            engine::find_item(inv, want)
+                                        };
                                         if item != 0 {
                                             engine::draw_item(actor.ptr, item);
                                         }
@@ -1952,8 +2441,13 @@ impl World {
                 }
                 // Test hook: hurt this body as if our shot did (marks our last shot as now).
                 if let Some((dmg, every)) = self.test_damage_body {
-                    if actor.live() && actor.dressed && actor.killed.is_none() && actor.health_seen.is_some()
-                        && self.test_damage_last.is_none_or(|t| t.elapsed().as_secs_f32() >= every)
+                    if actor.live()
+                        && actor.dressed
+                        && actor.killed.is_none()
+                        && actor.health_seen.is_some()
+                        && self
+                            .test_damage_last
+                            .is_none_or(|t| t.elapsed().as_secs_f32() >= every)
                     {
                         self.test_damage_last = Some(Instant::now());
                         self.last_local_shot = Some(Instant::now());
@@ -1967,7 +2461,10 @@ impl World {
                     let (h, _) = unsafe { engine::health_and_max(actor.ptr) };
                     match actor.health_seen {
                         Some(before) if h < before - 0.5 => {
-                            if self.last_local_shot.is_some_and(|t| t.elapsed() < Duration::from_millis(1500)) {
+                            if self
+                                .last_local_shot
+                                .is_some_and(|t| t.elapsed() < Duration::from_millis(1500))
+                            {
                                 let dmg = (before - h).round().clamp(1.0, u16::MAX as f32) as u16;
                                 if let Ok(mut q) = super::LOCAL_HITS.lock() {
                                     if q.len() < 64 {
@@ -1992,7 +2489,10 @@ impl World {
                     self.deaths += 1;
                 }
                 if let Some(t) = actor.killed {
-                    if self.last_death_state.is_none() && t.elapsed() >= Duration::from_secs(1) && actor.live() {
+                    if self.last_death_state.is_none()
+                        && t.elapsed() >= Duration::from_secs(1)
+                        && actor.live()
+                    {
                         self.last_death_state = Some(unsafe { engine::death_state(actor.ptr) });
                     }
                     // A dead body isn't driven; its tag stays (dimmed) where it lies.
@@ -2013,7 +2513,10 @@ impl World {
                     p.tag = cam.and_then(|c| c.project(head));
                     p.behind_x = None;
                     continue;
-                } else if let Some(car) = { self.entry_wait.remove(&p.id); self.cars.remove(&p.id) } {
+                } else if let Some(car) = {
+                    self.entry_wait.remove(&p.id);
+                    self.cars.remove(&p.id)
+                } {
                     // Out of the vehicle: the game's own exit (animation), and the car stays parked where
                     // they left it, as it does on their PC. Still inside after 2.5 s: warped out.
                     self.exits += 1;
@@ -2063,7 +2566,11 @@ impl World {
                 // task left it metres away for as long as it stayed stuck (two-game c93-10: 10-14 m for 20 s),
                 // and a body within reach of its goal had no task at all, so the game's own ped AI walked it
                 // about while its player stood still (tester: "pause and unpause resyncs"; that rebuilds bodies).
-                let speed = if p.velocity.iter().all(|v| v.is_finite()) { p.velocity[0].hypot(p.velocity[1]) } else { 0.0 };
+                let speed = if p.velocity.iter().all(|v| v.is_finite()) {
+                    p.velocity[0].hypot(p.velocity[1])
+                } else {
+                    0.0
+                };
                 let err = (pos.x - p.at.x).hypot(pos.y - p.at.y);
                 let dz = (pos.z - p.at.z).abs();
                 let mut pos = pos;
@@ -2099,12 +2606,17 @@ impl World {
                     } else {
                         actor.high_since = None;
                     }
-                    let fix = actor.high_since.is_some_and(|s| s.elapsed() >= Duration::from_millis(400));
+                    let fix = actor
+                        .high_since
+                        .is_some_and(|s| s.elapsed() >= Duration::from_millis(400));
                     if fix || (actor.pinned && (dz > 0.15 || err > 0.3)) {
                         if fix {
                             // Twice within 2 s: nothing holds the body up here (the thing they stand on isn't
                             // in this game, or not at that spot), so keep it at their spot while they stand.
-                            actor.pinned = actor.high_fixed.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) && speed <= 0.5;
+                            actor.pinned = actor
+                                .high_fixed
+                                .is_some_and(|t| t.elapsed() < Duration::from_secs(2))
+                                && speed <= 0.5;
                             actor.high_fixed = Some(Instant::now());
                             cmd_file::HEIGHT_FIXES.fetch_add(1, Relaxed);
                         }
@@ -2127,7 +2639,9 @@ impl World {
                     } else {
                         actor.off_since = None;
                     }
-                    let overdue = actor.off_since.is_some_and(|s| s.elapsed() >= Duration::from_millis(2000));
+                    let overdue = actor
+                        .off_since
+                        .is_some_and(|s| s.elapsed() >= Duration::from_millis(2000));
                     if err > 8.0f32.max(allowed * 2.0) || overdue {
                         unsafe {
                             engine::set_ped_position(actor.ptr, p.at, true);
@@ -2143,9 +2657,16 @@ impl World {
                     // A105: not while they aim: the stand-still task would replace the aim task (c93-27: gun down).
                     let aim_holds = p.aiming && grey::AIM_HANDLER.load(Relaxed) != 0;
                     if speed < 0.3 && err <= 0.6 && !aim_holds {
-                        if actor.held.is_none_or(|t| t.elapsed() >= Duration::from_secs(2)) {
+                        if actor
+                            .held
+                            .is_none_or(|t| t.elapsed() >= Duration::from_secs(2))
+                        {
                             // A102: a crouched player's body ducks instead of standing.
-                            if let Some(n) = if p.crouching { n_duck.or(n_stand_still) } else { n_stand_still } {
+                            if let Some(n) = if p.crouching {
+                                n_duck.or(n_stand_still)
+                            } else {
+                                n_stand_still
+                            } {
                                 let handle = Handle(unsafe { engine::script_handle(actor.ptr) });
                                 unsafe { cmd::invoke(n, Args::new().handle(handle).i32(2600), 0) };
                                 cmd_file::FOOT_HOLDS.fetch_add(1, Relaxed);
@@ -2162,14 +2683,32 @@ impl World {
                 // A103 (after Cfx PR #4192, re-done here from the idea): while the player moves, the body's
                 // velocity is its player's velocity plus a bounded pull towards where the player is, every
                 // tick. The nav task still runs (it gives the walk), this keeps the body from trailing behind.
-                if foot_vel() && foot_sync() && !holding && !p.dead && p.vehicle.is_none() && !p.jumping && !p.climbing && !actor.pinned && speed > 0.3 {
+                if foot_vel()
+                    && foot_sync()
+                    && !holding
+                    && !p.dead
+                    && p.vehicle.is_none()
+                    && !p.jumping
+                    && !p.climbing
+                    && !actor.pinned
+                    && speed > 0.3
+                {
                     let (ex, ey) = (p.at.x - pos.x, p.at.y - pos.y);
                     let e = ex.hypot(ey);
                     if e < 8.0 {
                         let pull = (e * 2.0).min(3.0);
-                        let (cx, cy) = if e > 0.05 { (ex / e * pull, ey / e * pull) } else { (0.0, 0.0) };
+                        let (cx, cy) = if e > 0.05 {
+                            (ex / e * pull, ey / e * pull)
+                        } else {
+                            (0.0, 0.0)
+                        };
                         let vz = unsafe { engine::velocity(actor.ptr) }.map_or(0.0, |v| v.z);
-                        unsafe { engine::set_velocity(actor.ptr, Vec3::new(p.velocity[0] + cx, p.velocity[1] + cy, vz)) };
+                        unsafe {
+                            engine::set_velocity(
+                                actor.ptr,
+                                Vec3::new(p.velocity[0] + cx, p.velocity[1] + cy, vz),
+                            )
+                        };
                         cmd_file::VEL_DRIVES.fetch_add(1, Relaxed);
                     }
                 }
@@ -2198,19 +2737,40 @@ impl World {
                     if standing {
                         aim_mbr = Some(0.0);
                     }
-                    let spot = standing.then(|| Vec3::new(pos.x - p.heading.sin() * 4.0, pos.y + p.heading.cos() * 4.0, pos.z));
+                    let spot = standing.then(|| {
+                        Vec3::new(
+                            pos.x - p.heading.sin() * 4.0,
+                            pos.y + p.heading.cos() * 4.0,
+                            pos.z,
+                        )
+                    });
                     grey_aim = Some((aim_handler, at, spot));
                 }
                 if let Some((handler, at, spot)) = grey_aim {
                     // c93-26: asked again every 0.4 s the body never got its gun up (the task starts over each
                     // time). Ask again only when the aim point or the goal has really moved, else every 3 s.
-                    let moved = actor.aim_at.is_none_or(|(a, g)| a.distance(at) > 1.5 || g.distance(spot.unwrap_or(goal)) > 0.6);
-                    let due = actor.last_goal.is_none_or(|(_, time)| time.elapsed() >= Duration::from_millis(if aiming_now { 3000 } else { 1000 }));
-                    let settle = actor.last_goal.is_none_or(|(_, time)| time.elapsed() >= Duration::from_millis(350));
+                    let moved = actor.aim_at.is_none_or(|(a, g)| {
+                        a.distance(at) > 1.5 || g.distance(spot.unwrap_or(goal)) > 0.6
+                    });
+                    let due = actor.last_goal.is_none_or(|(_, time)| {
+                        time.elapsed()
+                            >= Duration::from_millis(if aiming_now { 3000 } else { 1000 })
+                    });
+                    let settle = actor
+                        .last_goal
+                        .is_none_or(|(_, time)| time.elapsed() >= Duration::from_millis(350));
                     if due || (aiming_now && moved && settle) {
                         actor.aim_at = Some((at, spot.unwrap_or(goal)));
                         let handle = Handle(unsafe { engine::script_handle(actor.ptr) });
-                        unsafe { Self::grey_aim_task(handler, handle, spot.unwrap_or(goal), at, aim_mbr.unwrap_or(p.gait.max(1.0))) };
+                        unsafe {
+                            Self::grey_aim_task(
+                                handler,
+                                handle,
+                                spot.unwrap_or(goal),
+                                at,
+                                aim_mbr.unwrap_or(p.gait.max(1.0)),
+                            )
+                        };
                         actor.last_goal = Some((goal, Instant::now()));
                         grey::AIM_CALLS.fetch_add(1, Relaxed);
                     }
@@ -2287,7 +2847,9 @@ impl World {
             .map(|p| super::blips::BlipPeer {
                 id: p.id,
                 name: &p.name,
-                at: p.vehicle.as_ref().map_or(p.at, |v| Vec3::new(v.pos[0] as f32, v.pos[1] as f32, v.pos[2] as f32)),
+                at: p.vehicle.as_ref().map_or(p.at, |v| {
+                    Vec3::new(v.pos[0] as f32, v.pos[1] as f32, v.pos[2] as f32)
+                }),
                 dead: p.dead,
                 in_vehicle: p.vehicle.is_some(),
             })
@@ -2375,11 +2937,18 @@ impl World {
         declutter(&mut marks, peers);
         self.labels.retain(|id| {
             marks.iter().any(|(m, _)| m == id)
-                || m.invoke("root.playerTag", &tag_args(*id, "", "", &Mark::HIDE, extent, 0.0)) != Some(true)
+                || m.invoke(
+                    "root.playerTag",
+                    &tag_args(*id, "", "", &Mark::HIDE, extent, 0.0),
+                ) != Some(true)
         });
         for (id, mk) in &marks {
             let p = peers.iter().find(|p| p.id == *id).unwrap();
-            if m.invoke("root.playerTag", &tag_args(*id, &p.name, &dist_text(p.dist), mk, extent, -p.dist)) == Some(true) {
+            if m.invoke(
+                "root.playerTag",
+                &tag_args(*id, &p.name, &dist_text(p.dist), mk, extent, -p.dist),
+            ) == Some(true)
+            {
                 self.labels.insert(*id);
                 self.tags += 1;
             } else {
@@ -2424,7 +2993,9 @@ pub fn take_menu_log() -> Option<String> {
 /// most `max`. Leaves out the local player, our car, and everything ReVIved made (bodies, their cars,
 /// parked and test cars). `key` = the entity id's low 16 bits (stable while it exists).
 pub fn ambient_report(max: usize) -> Vec<revived_proto::AmbientEntity> {
-    let Some(mut w) = WORLD.get().and_then(|m| m.try_lock().ok()) else { return Vec::new() };
+    let Some(mut w) = WORLD.get().and_then(|m| m.try_lock().ok()) else {
+        return Vec::new();
+    };
     let out = w.ambient_scan(max);
     w.ambient_reported += out.len() as u64;
     w.ambient_reports += 1;
@@ -2444,7 +3015,12 @@ impl World {
         if let Ok(d) = DESIRED.lock() {
             centres.extend(d.iter().map(|p| p.at));
         }
-        let near = |at: Vec3| centres.iter().map(|c| c.distance(at)).fold(f32::INFINITY, f32::min);
+        let near = |at: Vec3| {
+            centres
+                .iter()
+                .map(|c| c.distance(at))
+                .fold(f32::INFINITY, f32::min)
+        };
         let mine_car = unsafe { engine::ped_vehicle(local) };
         let ours: Vec<usize> = self
             .actors
@@ -2506,7 +3082,11 @@ impl World {
                         // A109: what the ped is doing rides in the two quaternion slots a yaw never uses
                         // (see `ped_act`), as whole numbers so the server's finite check passes.
                         let q = yaw_quat(unsafe { engine::heading(ped) });
-                        let (a, b) = if in_car.is_some() || dead { (0.0, 0.0) } else { self.ped_act_of(ped) };
+                        let (a, b) = if in_car.is_some() || dead {
+                            (0.0, 0.0)
+                        } else {
+                            self.ped_act_of(ped)
+                        };
                         [a, b, q[2], q[3]]
                     },
                     vel: [vel.x, vel.y, vel.z],
@@ -2539,7 +3119,10 @@ impl World {
                             kind: AmbientKind::Vehicle,
                             model: unsafe { engine::model_of(car) } as u32,
                             pos: [at.x as f64, at.y as f64, at.z as f64],
-                            rot: veh_preset_pack(yaw_quat(unsafe { engine::heading(car) }), veh_preset(car)),
+                            rot: veh_preset_pack(
+                                yaw_quat(unsafe { engine::heading(car) }),
+                                veh_preset(car),
+                            ),
                             vel: [0.0, 0.0, 0.0],
                             flags: AMB_PARKED,
                         },
@@ -2554,7 +3137,10 @@ impl World {
                     kind: AmbientKind::Vehicle,
                     model: unsafe { engine::model_of(car) } as u32,
                     pos: [at.x as f64, at.y as f64, at.z as f64],
-                    rot: veh_preset_pack(yaw_quat(unsafe { engine::heading(car) }), veh_preset(car)),
+                    rot: veh_preset_pack(
+                        yaw_quat(unsafe { engine::heading(car) }),
+                        veh_preset(car),
+                    ),
                     vel: [vel.x, vel.y, vel.z],
                     flags: if is_driven { af::DRIVEN } else { 0 },
                 },
@@ -2564,7 +3150,11 @@ impl World {
         // the edge (a80-08..12: copies made and removed over and over).
         for (rank, e) in found.iter_mut() {
             if self.amb_last_keys.contains(&(e.kind as u8, e.key)) {
-                *rank -= if e.flags & AMB_PARKED != 0 { 60.0 } else { 20.0 };
+                *rank -= if e.flags & AMB_PARKED != 0 {
+                    60.0
+                } else {
+                    20.0
+                };
             }
         }
         found.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -2572,7 +3162,9 @@ impl World {
         // up to max-16 places; the rest go to parked cars in turn (nearest first, a moving window), so all
         // of them within 90 m reach the others every second or so instead of only the nearest ~30.
         {
-            let (parked, mut rest): (Vec<_>, Vec<_>) = found.into_iter().partition(|(_, e)| e.kind == AmbientKind::Vehicle && e.flags & AMB_PARKED != 0);
+            let (parked, mut rest): (Vec<_>, Vec<_>) = found
+                .into_iter()
+                .partition(|(_, e)| e.kind == AmbientKind::Vehicle && e.flags & AMB_PARKED != 0);
             rest.truncate(max.saturating_sub(16));
             let room = max.saturating_sub(rest.len());
             if !parked.is_empty() && room > 0 {
@@ -2583,12 +3175,20 @@ impl World {
             }
             found = rest;
         }
-        self.amb_last_keys = found.iter().take(max).map(|(_, e)| (e.kind as u8, e.key)).collect();
+        self.amb_last_keys = found
+            .iter()
+            .take(max)
+            .map(|(_, e)| (e.kind as u8, e.key))
+            .collect();
         // A110: copies of our peds that died on another player's screen: the ped dies here too (and is then
         // reported dead to everyone).
-        let fresh: Vec<(u16, u8)> = super::AMBIENT_KILLS_IN.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
+        let fresh: Vec<(u16, u8)> = super::AMBIENT_KILLS_IN
+            .lock()
+            .map(|mut q| std::mem::take(&mut *q))
+            .unwrap_or_default();
         let now = Instant::now();
-        self.amb_kill_wait.extend(fresh.into_iter().map(|(k, h)| (k, h, now)));
+        self.amb_kill_wait
+            .extend(fresh.into_iter().map(|(k, h)| (k, h, now)));
         // A ped too simplified to take it yet (no health or task component) is tried again for 30 s: the
         // title gives a ped its full set when a player comes near.
         let kills: Vec<(u16, u8, Instant)> = std::mem::take(&mut self.amb_kill_wait);
@@ -2609,15 +3209,24 @@ impl World {
                     }
                     // c93-64: a ped without the health component (most of them) cannot be set to 0; it gets
                     // a deadly bullet instead, once a second until it is dying.
-                    if how == 1 && !ped_has_health(ptr) && since.elapsed() < Duration::from_secs(30) {
-                        if self.amb_kill_shot.get(&key).is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
+                    if how == 1 && !ped_has_health(ptr) && since.elapsed() < Duration::from_secs(30)
+                    {
+                        if self
+                            .amb_kill_shot
+                            .get(&key)
+                            .is_none_or(|t| t.elapsed() >= Duration::from_secs(1))
+                        {
                             self.amb_kill_shot.insert(key, Instant::now());
                             hits_in.push((key, ptr, 1000.0));
                         }
                         self.amb_kill_wait.push((key, how, since));
                         continue;
                     }
-                    if !(if how == 2 { ped_has_tasks(ptr) } else { ped_has_health(ptr) }) {
+                    if !(if how == 2 {
+                        ped_has_tasks(ptr)
+                    } else {
+                        ped_has_health(ptr)
+                    }) {
                         if since.elapsed() < Duration::from_secs(30) {
                             self.amb_kill_wait.push((key, how, since));
                         } else {
@@ -2629,7 +3238,14 @@ impl World {
                         // Went down on another screen: knocked out here (the title's task; it reads the ped's
                         // task component without a check, so only for a ped that has one).
                         if let (Some(n), true) = (n_ko, ped_has_tasks(ptr)) {
-                            cmd::invoke(n, Args::new().handle(Handle(engine::script_handle(ptr))).i32(KO_MS).bool(false), 0);
+                            cmd::invoke(
+                                n,
+                                Args::new()
+                                    .handle(Handle(engine::script_handle(ptr)))
+                                    .i32(KO_MS)
+                                    .bool(false),
+                                0,
+                            );
                             NPC_KOS_APPLIED.fetch_add(1, Relaxed);
                         }
                     } else if kill_npc(ptr, n_force) {
@@ -2653,7 +3269,11 @@ impl World {
                 unsafe {
                     let at = engine::position(ptr);
                     let has_health = ped_has_health(ptr);
-                    let before = if has_health { engine::health_and_max(ptr).0 } else { -1.0 };
+                    let before = if has_health {
+                        engine::health_and_max(ptr).0
+                    } else {
+                        -1.0
+                    };
                     // The shooter: the armed remote body nearest to the ped (the report names no player).
                     let shooter = self
                         .actors
@@ -2664,18 +3284,34 @@ impl World {
                     if let (Some(f), Some((d, body, weapon))) = (n_bullet, shooter) {
                         let sp = engine::position(body);
                         let k = 1.0 / d.max(0.5);
-                        let from = Vec3::new(at.x + (sp.x - at.x) * k, at.y + (sp.y - at.y) * k, at.z + 0.35);
+                        let from = Vec3::new(
+                            at.x + (sp.x - at.x) * k,
+                            at.y + (sp.y - at.y) * k,
+                            at.z + 0.35,
+                        );
                         let to = Vec3::new(at.x, at.y, at.z + 0.3);
                         let hb = Handle(engine::script_handle(body));
                         cmd::invoke(
                             f,
-                            Args::new().vec3(from).vec3(to).i32(dmg as i32).bool(true).u32(weapon).handle(hb).bool(true).f32(-1.0).bool(false).handle(hb).handle(Handle::NONE),
+                            Args::new()
+                                .vec3(from)
+                                .vec3(to)
+                                .i32(dmg as i32)
+                                .bool(true)
+                                .u32(weapon)
+                                .handle(hb)
+                                .bool(true)
+                                .f32(-1.0)
+                                .bool(false)
+                                .handle(hb)
+                                .handle(Handle::NONE),
                             0,
                         );
                         NPC_HITS_BULLET.fetch_add(1, Relaxed);
                     }
                     self.amb_hit_check.push((key, before, dmg, Instant::now()));
-                    *NPC_HIT_LAST.lock().unwrap_or_else(|e| e.into_inner()) = format!("#{key:04x} health {before:.0} damage {dmg:.0}");
+                    *NPC_HIT_LAST.lock().unwrap_or_else(|e| e.into_inner()) =
+                        format!("#{key:04x} health {before:.0} damage {dmg:.0}");
                 }
             }
             let checks = std::mem::take(&mut self.amb_hit_check);
@@ -2684,7 +3320,9 @@ impl World {
                     self.amb_hit_check.push((key, before, dmg, at));
                     continue;
                 }
-                let Some(ptr) = ped_by_key.iter().find(|(k, _)| *k == key).map(|(_, p)| *p) else { continue };
+                let Some(ptr) = ped_by_key.iter().find(|(k, _)| *k == key).map(|(_, p)| *p) else {
+                    continue;
+                };
                 // SAFETY: a live pool ped; health is only written with its component present.
                 unsafe {
                     if engine::death_state(ptr) >= g::death_state::DYING {
@@ -2695,11 +3333,27 @@ impl World {
                         // No health to read: the title's damage record says whether a remote body's bullet
                         // reached it.
                         NPC_HITS_DROPPED.fetch_add(1, Relaxed);
-                        if let (Some(nh), true) = (self.native(N_HAS_ENTITY_BEEN_DAMAGED_BY_ENTITY), ped_comp(4, ptr)) {
+                        if let (Some(nh), true) = (
+                            self.native(N_HAS_ENTITY_BEEN_DAMAGED_BY_ENTITY),
+                            ped_comp(4, ptr),
+                        ) {
                             let hp = Handle(engine::script_handle(ptr));
-                            let by = self.actors.values().filter(|b| b.live() && ped_comp(4, b.ptr)).any(|b| {
-                                cmd::invoke(nh, Args::new().handle(hp).handle(Handle(engine::script_handle(b.ptr))).bool(true).bool(false), 1).bool()
-                            });
+                            let by = self
+                                .actors
+                                .values()
+                                .filter(|b| b.live() && ped_comp(4, b.ptr))
+                                .any(|b| {
+                                    cmd::invoke(
+                                        nh,
+                                        Args::new()
+                                            .handle(hp)
+                                            .handle(Handle(engine::script_handle(b.ptr)))
+                                            .bool(true)
+                                            .bool(false),
+                                        1,
+                                    )
+                                    .bool()
+                                });
                             if by {
                                 NPC_HITS_RECORDED.fetch_add(1, Relaxed);
                             }
@@ -2728,7 +3382,12 @@ impl World {
         if send_outfits {
             let (mut captured, mut rechecked) = (0, 0);
             let now = Instant::now();
-            let keys: BTreeSet<u16> = found.iter().take(max).filter(|(_, e)| e.kind == AmbientKind::Ped).map(|(_, e)| e.key).collect();
+            let keys: BTreeSet<u16> = found
+                .iter()
+                .take(max)
+                .filter(|(_, e)| e.kind == AmbientKind::Ped)
+                .map(|(_, e)| e.key)
+                .collect();
             self.amb_outfit_state.retain(|k, _| keys.contains(k));
             for (_, e) in found.iter().take(max) {
                 if e.kind != AmbientKind::Ped {
@@ -2738,14 +3397,28 @@ impl World {
                 let first = !self.amb_outfit_sent.contains(&e.key);
                 let due = match state {
                     None => captured < 4,
-                    Some((_, at, _)) if first => captured < 4 && now.duration_since(at) >= Duration::from_millis(1500),
-                    Some((_, at, _)) => rechecked < 2 && now.duration_since(at) >= Duration::from_secs(6),
+                    Some((_, at, _)) if first => {
+                        captured < 4 && now.duration_since(at) >= Duration::from_millis(1500)
+                    }
+                    Some((_, at, _)) => {
+                        rechecked < 2 && now.duration_since(at) >= Duration::from_secs(6)
+                    }
                 };
                 if !due {
                     continue;
                 }
-                let Some(ptr) = ped_by_key.iter().find(|(k, _)| *k == e.key).map(|(_, p)| *p) else { continue };
-                if first { captured += 1 } else { rechecked += 1 }
+                let Some(ptr) = ped_by_key
+                    .iter()
+                    .find(|(k, _)| *k == e.key)
+                    .map(|(_, p)| *p)
+                else {
+                    continue;
+                };
+                if first {
+                    captured += 1
+                } else {
+                    rechecked += 1
+                }
                 let items = unsafe { read_outfit(ptr) }.unwrap_or_default();
                 let fold = outfit_fold(&items);
                 let since = state.map_or(now, |(_, _, since)| since);
@@ -2753,8 +3426,11 @@ impl World {
                 // With an asset reference the list is complete enough (the copy is dressed from the asset);
                 // without one, a list of under 10 items is a ped the title is still dressing.
                 let (its, _, refs) = outfit_unpack(&items);
-                let thin = refs.is_empty() && its.len() < 10 && now.duration_since(since) < Duration::from_secs(12);
-                if items.is_empty() || thin || (!first && state.is_some_and(|(f, _, _)| f == fold)) {
+                let thin = refs.is_empty()
+                    && its.len() < 10
+                    && now.duration_since(since) < Duration::from_secs(12);
+                if items.is_empty() || thin || (!first && state.is_some_and(|(f, _, _)| f == fold))
+                {
                     continue;
                 }
                 if let Ok(mut q) = super::AMBIENT_OUTFITS_OUT.lock() {
@@ -2768,9 +3444,21 @@ impl World {
                 }
             }
         }
-        let (cars, peds) = found.iter().fold((0, 0), |(c, p), (_, e)| if e.kind == AmbientKind::Vehicle { (c + 1, p) } else { (c, p + 1) });
-        let moving = found.iter().filter(|(_, e)| e.vel.iter().map(|v| v * v).sum::<f32>() > 1.0).count();
-        self.ambient_seen = format!("cars={cars} peds={peds} moving={moving} driven={} parked_skipped={parked_skipped}", driven.len());
+        let (cars, peds) = found.iter().fold((0, 0), |(c, p), (_, e)| {
+            if e.kind == AmbientKind::Vehicle {
+                (c + 1, p)
+            } else {
+                (c, p + 1)
+            }
+        });
+        let moving = found
+            .iter()
+            .filter(|(_, e)| e.vel.iter().map(|v| v * v).sum::<f32>() > 1.0)
+            .count();
+        self.ambient_seen = format!(
+            "cars={cars} peds={peds} moving={moving} driven={} parked_skipped={parked_skipped}",
+            driven.len()
+        );
         found.into_iter().take(max).map(|(_, e)| e).collect()
     }
 
@@ -2791,10 +3479,12 @@ impl World {
                 // Walkers up to 16; drivers (reported at a driven car copy's spot) always get a copy, up
                 // to 16 more, so cars aren't left empty (a80-11: 1-3 of ~8 driven cars had one).
                 let at0 = Vec3::new(e.pos[0] as f32, e.pos[1] as f32, e.pos[2] as f32);
-                let is_driver = self
-                    .amb_cars
-                    .values()
-                    .any(|(_, c, _)| c.flags & revived_proto::ambient_flags::DRIVEN != 0 && Vec3::new(c.pos[0] as f32, c.pos[1] as f32, c.pos[2] as f32).distance(at0) < 3.0);
+                let is_driver = self.amb_cars.values().any(|(_, c, _)| {
+                    c.flags & revived_proto::ambient_flags::DRIVEN != 0
+                        && Vec3::new(c.pos[0] as f32, c.pos[1] as f32, c.pos[2] as f32)
+                            .distance(at0)
+                            < 3.0
+                });
                 // 0.0.58: 40 walkers (was 16) and up to 64 with drivers (was 32): the tester saw NPCs on the
                 // host's screen that the other players did not have; the server now relays up to 60 per player.
                 // 0.0.63: 60 walkers and up to 88 with drivers (40 and 64 before): with the server no longer
@@ -2805,7 +3495,8 @@ impl World {
                 }
                 // A118: just after we stopped hosting, our own ped that this one is (same model, within 3 m,
                 // in a car or not as the host's is) becomes the copy: nothing disappears and comes back.
-                if self.claim_until.is_some_and(|t| now < t) && !self.amb_swap.contains_key(&e.key) {
+                if self.claim_until.is_some_and(|t| now < t) && !self.amb_swap.contains_key(&e.key)
+                {
                     if let Some(actor) = self.claim_ped(e.model, at0, is_driver, now) {
                         self.amb_peds.insert(e.key, (actor, e, now, None));
                         PEDS_CLAIMED.fetch_add(1, Relaxed);
@@ -2816,13 +3507,22 @@ impl World {
                     }
                 }
                 let req_id = 150 + (e.key % 40) as u8;
-                let Some(full) = self.models.resolve(e.model) else { continue };
-                let Some(hash) = self.models.ready(full, req_id) else { continue };
-                let Some(model) = engine::lookup_model(hash) else { continue };
+                let Some(full) = self.models.resolve(e.model) else {
+                    continue;
+                };
+                let Some(hash) = self.models.ready(full, req_id) else {
+                    continue;
+                };
+                let Some(model) = engine::lookup_model(hash) else {
+                    continue;
+                };
                 let at = Vec3::new(e.pos[0] as f32, e.pos[1] as f32, e.pos[2] as f32);
                 let ptr = engine::create_ped(model.id, at, ped_yaw(&e));
                 self.models.done(req_id);
-                if let Some(generation) = engine::Pool::Peds.slot_of(ptr).filter(|_| ptr != engine::local_ped()) {
+                if let Some(generation) = engine::Pool::Peds
+                    .slot_of(ptr)
+                    .filter(|_| ptr != engine::local_ped())
+                {
                     let mut actor = Actor {
                         ptr,
                         generation,
@@ -2831,14 +3531,14 @@ impl World {
                         origin: at,
                         last_goal: None,
                         off_since: None,
-                            high_since: Some(now), // A110: on a ped copy, when it was made
-                            high_fixed: None,
-                            pinned: false,
-                            was_jump: false,
-                            was_climb: false,
-                            arm_check: None,
-                            arm_retries: 0,
-                            aim_at: None,
+                        high_since: Some(now), // A110: on a ped copy, when it was made
+                        high_fixed: None,
+                        pinned: false,
+                        was_jump: false,
+                        was_climb: false,
+                        arm_check: None,
+                        arm_retries: 0,
+                        aim_at: None,
                         held: None,
                         dressed: false,
                         killed: None,
@@ -2851,7 +3551,11 @@ impl World {
                     };
                     // Created peds come undressed (a80-09: 0 outfit items vs 45-57 on real peds): dress it
                     // in the host's capture of this ped when it has arrived (B111).
-                    if let Some(items) = super::AMBIENT_OUTFITS_IN.lock().ok().and_then(|m| m.get(&e.key).cloned()) {
+                    if let Some(items) = super::AMBIENT_OUTFITS_IN
+                        .lock()
+                        .ok()
+                        .and_then(|m| m.get(&e.key).cloned())
+                    {
                         actor.stream_items(&items);
                     }
                     self.amb_peds.insert(e.key, (actor, e, now, None));
@@ -2862,7 +3566,9 @@ impl World {
         let stale: Vec<u16> = self
             .amb_peds
             .iter()
-            .filter(|(_, (a, _, seen, _))| !active || !a.live() || seen.elapsed() > Duration::from_millis(1500))
+            .filter(|(_, (a, _, seen, _))| {
+                !active || !a.live() || seen.elapsed() > Duration::from_millis(1500)
+            })
             .map(|(k, _)| *k)
             .collect();
         for k in stale {
@@ -2875,8 +3581,12 @@ impl World {
             }
         }
         // Outfits that arrive after the ped was made, and dressing in progress.
-        let outfits = super::AMBIENT_OUTFITS_IN.lock().map(|m| m.clone()).unwrap_or_default();
-        self.amb_outfit_worn.retain(|k, _| self.amb_peds.contains_key(k));
+        let outfits = super::AMBIENT_OUTFITS_IN
+            .lock()
+            .map(|m| m.clone())
+            .unwrap_or_default();
+        self.amb_outfit_worn
+            .retain(|k, _| self.amb_peds.contains_key(k));
         self.amb_preset.retain(|k, _| self.amb_peds.contains_key(k));
         let preset_mode = outfit_preset_mode();
         let me_at = unsafe { engine::position(engine::local_ped()) };
@@ -2886,20 +3596,28 @@ impl World {
             // loaded, apply it. Then (mode 1, or odd keys in the A/B mode) the loose items on top.
             let mut items_too = true;
             if preset_mode != 0 {
-                let host_ref = outfits.get(k).and_then(|l| outfit_unpack(l).2.first().copied());
+                let host_ref = outfits
+                    .get(k)
+                    .and_then(|l| outfit_unpack(l).2.first().copied());
                 // No asset from the host (its ped is far from its player and has no body yet: c93-55, 10-23
                 // of its 60-68 peds within 100 m) but the copy is near us and has waited 2.5 s: an outfit of
                 // its model picked the way the title picks one for a new ped, until the host's arrives.
                 let provisional = host_ref.is_none()
                     && !a.dressed
-                    && a.high_since.is_some_and(|t| t.elapsed() >= Duration::from_millis(2500))
+                    && a.high_since
+                        .is_some_and(|t| t.elapsed() >= Duration::from_millis(2500))
                     && unsafe { engine::position(a.ptr) }.distance(me_at) < 75.0;
-                let r = host_ref.or_else(|| self.amb_preset.get(k).map(|s| s.0)).or_else(|| {
-                    // SAFETY: the title's own builder, with the ped's model hash.
-                    provisional.then(|| unsafe { preset_default(engine::model_of(a.ptr)) }).flatten().inspect(|_| {
-                        PRESETS_PROVISIONAL.fetch_add(1, Relaxed);
-                    })
-                });
+                let r = host_ref
+                    .or_else(|| self.amb_preset.get(k).map(|s| s.0))
+                    .or_else(|| {
+                        // SAFETY: the title's own builder, with the ped's model hash.
+                        provisional
+                            .then(|| unsafe { preset_default(engine::model_of(a.ptr)) })
+                            .flatten()
+                            .inspect(|_| {
+                                PRESETS_PROVISIONAL.fetch_add(1, Relaxed);
+                            })
+                    });
                 if let Some(r) = r {
                     let st = self.amb_preset.get(k).copied().filter(|(q, _, _)| *q == r);
                     items_too = preset_mode == 1 || (preset_mode == 2 && k % 2 == 1);
@@ -2907,7 +3625,8 @@ impl World {
                         None => {
                             // SAFETY: the title's own call (as its script outfit request makes it).
                             let ok = unsafe { preset_stream(r) };
-                            self.amb_preset.insert(*k, (r, Instant::now(), if ok { 0 } else { 2 }));
+                            self.amb_preset
+                                .insert(*k, (r, Instant::now(), if ok { 0 } else { 2 }));
                             PRESETS_STREAMED.fetch_add(ok as u64, Relaxed);
                             continue;
                         }
@@ -2915,9 +3634,25 @@ impl World {
                             let (lo, hi) = (r[0] as u64 | (r[1] as u64) << 32, r[2] as u64);
                             // SAFETY: a live ped of ours; both commands as `dress` uses them.
                             unsafe {
-                                if cmd::call(&g::OUTFIT_REQUEST_IS_LOADED, Args::new().u64(lo).u64(hi), 1).bool() {
-                                    let ok = cmd::call(&g::PED_APPLY_OUTFIT_REQUEST, Args::new().handle(Handle(engine::script_handle(a.ptr))).u64(lo).u64(hi).bool(false), 1).bool();
-                                    self.amb_preset.insert(*k, (r, since, if ok { 1 } else { 2 }));
+                                if cmd::call(
+                                    &g::OUTFIT_REQUEST_IS_LOADED,
+                                    Args::new().u64(lo).u64(hi),
+                                    1,
+                                )
+                                .bool()
+                                {
+                                    let ok = cmd::call(
+                                        &g::PED_APPLY_OUTFIT_REQUEST,
+                                        Args::new()
+                                            .handle(Handle(engine::script_handle(a.ptr)))
+                                            .u64(lo)
+                                            .u64(hi)
+                                            .bool(false),
+                                        1,
+                                    )
+                                    .bool();
+                                    self.amb_preset
+                                        .insert(*k, (r, since, if ok { 1 } else { 2 }));
                                     PRESETS_APPLIED.fetch_add(ok as u64, Relaxed);
                                     if ok && !items_too && !a.dressed {
                                         a.dressed = true;
@@ -2968,11 +3703,21 @@ impl World {
                 // 0.0.64: for as long as it is undressed and within 75 m of us (further off the title draws
                 // its own peds without a body too); every copy that near gets an outfit within seconds.
                 // 0.0.65: and while our own ped it will replace still stands in for it (A118).
-                let hide = !a.dressed && (self.amb_swap.contains_key(k) || unsafe { engine::position(a.ptr) }.distance(me_at) < 75.0);
+                let hide = !a.dressed
+                    && (self.amb_swap.contains_key(k)
+                        || unsafe { engine::position(a.ptr) }.distance(me_at) < 75.0);
                 if hide != a.pinned {
                     // `pinned` is unused on ped copies: here it records "hidden".
                     a.pinned = hide;
-                    unsafe { cmd::invoke(n, Args::new().handle(Handle(engine::script_handle(a.ptr))).bool(!hide), 0) };
+                    unsafe {
+                        cmd::invoke(
+                            n,
+                            Args::new()
+                                .handle(Handle(engine::script_handle(a.ptr)))
+                                .bool(!hide),
+                            0,
+                        )
+                    };
                     if hide {
                         HIDDEN_UNDRESSED.fetch_add(1, Relaxed);
                     }
@@ -2992,7 +3737,9 @@ impl World {
                         unsafe {
                             if live && engine::ped_vehicle(*ptr).is_none() {
                                 let (at, h) = (engine::position(*ptr), engine::heading(*ptr));
-                                if at.distance(me_at) > 1.2 && at.distance(engine::position(a.ptr)) < 12.0 {
+                                if at.distance(me_at) > 1.2
+                                    && at.distance(engine::position(a.ptr)) < 12.0
+                                {
                                     engine::set_entity_position(a.ptr, at, true);
                                     engine::set_entity_heading(a.ptr, h);
                                 }
@@ -3014,10 +3761,19 @@ impl World {
             }
         }
         // Diagnostic every 5 s: outfit items on our copies vs on real peds nearby (is a created ped dressed?).
-        if self.amb_outfit_last.is_none_or(|t| t.elapsed() >= Duration::from_secs(5)) && !self.amb_peds.is_empty() {
+        if self
+            .amb_outfit_last
+            .is_none_or(|t| t.elapsed() >= Duration::from_secs(5))
+            && !self.amb_peds.is_empty()
+        {
             self.amb_outfit_last = Some(Instant::now());
             let copies: Vec<usize> = self.amb_peds.values().map(|v| v.0.ptr).take(4).collect();
-            let skip: Vec<usize> = self.amb_peds.values().map(|v| v.0.ptr).chain(self.actors.values().map(|a| a.ptr)).collect();
+            let skip: Vec<usize> = self
+                .amb_peds
+                .values()
+                .map(|v| v.0.ptr)
+                .chain(self.actors.values().map(|a| a.ptr))
+                .collect();
             let local = engine::local_ped();
             let real: Vec<usize> = engine::Pool::Peds
                 .live()
@@ -3025,46 +3781,91 @@ impl World {
                 .filter(|p| *p != local && !skip.contains(p) && super::puppet::human_ped(*p))
                 .take(4)
                 .collect();
-            let count = |v: &[usize]| v.iter().map(|p| unsafe { read_outfit(*p) }.map_or(0, |i| i.len()).to_string()).collect::<Vec<_>>().join(",");
+            let count = |v: &[usize]| {
+                v.iter()
+                    .map(|p| {
+                        unsafe { read_outfit(*p) }
+                            .map_or(0, |i| i.len())
+                            .to_string()
+                    })
+                    .collect::<Vec<_>>()
+                    .join(",")
+            };
             self.amb_outfit_note = format!("copies[{}] real[{}]", count(&copies), count(&real));
         }
         let driven_cars: Vec<(usize, Vec3)> = self
             .amb_cars
             .values()
             .filter(|(c, e, _)| c.live() && e.flags & revived_proto::ambient_flags::DRIVEN != 0)
-            .map(|(c, e, _)| (c.ptr, Vec3::new(e.pos[0] as f32, e.pos[1] as f32, e.pos[2] as f32)))
+            .map(|(c, e, _)| {
+                (
+                    c.ptr,
+                    Vec3::new(e.pos[0] as f32, e.pos[1] as f32, e.pos[2] as f32),
+                )
+            })
             .collect();
         let mut seated_now = 0u64;
         let (mut candidates, mut seat_refused) = (0u64, 0u64);
         // Diagnostic: the nearest ped entity to each driven car copy (is the host's driver report there?).
         let near_ped = driven_cars
             .iter()
-            .map(|(_, c)| self.amb_peds.values().map(|(_, e, _, _)| Vec3::new(e.pos[0] as f32, e.pos[1] as f32, e.pos[2] as f32).distance(*c)).fold(f32::INFINITY, f32::min))
-            .map(|d| if d.is_finite() { format!("{d:.1}") } else { "-".into() })
+            .map(|(_, c)| {
+                self.amb_peds
+                    .values()
+                    .map(|(_, e, _, _)| {
+                        Vec3::new(e.pos[0] as f32, e.pos[1] as f32, e.pos[2] as f32).distance(*c)
+                    })
+                    .fold(f32::INFINITY, f32::min)
+            })
+            .map(|d| {
+                if d.is_finite() {
+                    format!("{d:.1}")
+                } else {
+                    "-".into()
+                }
+            })
             .collect::<Vec<_>>()
             .join(",");
         static ACT_ENV: OnceLock<bool> = OnceLock::new();
-        let act_on = ACT_ON.load(Relaxed) && *ACT_ENV.get_or_init(|| std::env::var("REVIVED_NPC_ACT").map_or(true, |v| v != "0"));
+        let act_on = ACT_ON.load(Relaxed)
+            && *ACT_ENV.get_or_init(|| std::env::var("REVIVED_NPC_ACT").map_or(true, |v| v != "0"));
         let n_force_death = self.native(N_FORCE_PED_DEATH);
         let n_copy_bullet = self.native(N_SHOOT_SINGLE_BULLET_IGNORE_ENTITY);
         let killer_body: Option<usize> = self.actors.values().find(|b| b.live()).map(|b| b.ptr);
         let me_pos = unsafe { engine::position(engine::local_ped()) };
         let me_handle = Handle(unsafe { engine::script_handle(engine::local_ped()) });
         static NO_COLLIDE: OnceLock<bool> = OnceLock::new();
-        let n_no_collide = self.native(N_SET_ENTITY_NO_COLLISION_ENTITY).filter(|_| *NO_COLLIDE.get_or_init(|| std::env::var("REVIVED_NPC_NO_COLLIDE").map_or(true, |v| v != "0")));
+        let n_no_collide = self.native(N_SET_ENTITY_NO_COLLISION_ENTITY).filter(|_| {
+            *NO_COLLIDE
+                .get_or_init(|| std::env::var("REVIVED_NPC_NO_COLLIDE").map_or(true, |v| v != "0"))
+        });
         let n_scn = self.native(N_TASK_START_SCENARIO_IN_PLACE_HASH);
         let n_clear = self.native(N_CLEAR_PED_TASKS);
         let mut scn_started = std::mem::take(&mut self.amb_ped_scn);
         let mut cower_at = std::mem::take(&mut self.amb_ped_cower);
         cower_at.retain(|k, _| self.amb_peds.contains_key(k));
         let n_cower = self.native(N_TASK_COWER);
-        let (n_hands, n_intim) = (self.native(N_TASK_HANDS_UP), self.native(N_TASK_INTIMIDATED));
+        let (n_hands, n_intim) = (
+            self.native(N_TASK_HANDS_UP),
+            self.native(N_TASK_INTIMIDATED),
+        );
         let mut intim_miss = std::mem::take(&mut self.amb_ped_intim_miss);
         intim_miss.retain(|k, _| self.amb_peds.contains_key(k));
-        let bodies_here: Vec<usize> = self.actors.values().filter(|b| b.live()).map(|b| b.ptr).collect();
+        let bodies_here: Vec<usize> = self
+            .actors
+            .values()
+            .filter(|b| b.live())
+            .map(|b| b.ptr)
+            .collect();
         let test_act = self.test_act.clone();
         // Who a frightened copy is frightened of: the players' bodies here and our own ped.
-        let players_here: Vec<usize> = self.actors.values().filter(|b| b.live()).map(|b| b.ptr).chain(std::iter::once(engine::local_ped())).collect();
+        let players_here: Vec<usize> = self
+            .actors
+            .values()
+            .filter(|b| b.live())
+            .map(|b| b.ptr)
+            .chain(std::iter::once(engine::local_ped()))
+            .collect();
         scn_started.retain(|k, _| self.amb_peds.contains_key(k));
         let mut kill_sent = std::mem::take(&mut self.amb_ped_kill_sent);
         kill_sent.retain(|k| self.amb_peds.contains_key(k));
@@ -3072,24 +3873,42 @@ impl World {
         down_sent.retain(|k| self.amb_peds.contains_key(k));
         let mut ko_at = std::mem::take(&mut self.amb_ped_ko);
         ko_at.retain(|k, t| self.amb_peds.contains_key(k) && t.elapsed() < Duration::from_secs(60));
-        let (n_writhe, n_ragdoll, n_ko, n_clear_now) = (self.native(N_IS_PED_IN_WRITHE), self.native(N_IS_PED_RAGDOLL), self.native(N_TASK_KNOCKED_OUT), self.native(N_CLEAR_PED_TASKS_IMMEDIATELY));
+        let (n_writhe, n_ragdoll, n_ko, n_clear_now) = (
+            self.native(N_IS_PED_IN_WRITHE),
+            self.native(N_IS_PED_RAGDOLL),
+            self.native(N_TASK_KNOCKED_OUT),
+            self.native(N_CLEAR_PED_TASKS_IMMEDIATELY),
+        );
         let combat = self.amb_combat.clone();
         let aim_handler = grey::AIM_HANDLER.load(Relaxed);
         // A116: where each player is on this screen (our own ped, the others' bodies), for copies to aim at.
-        let mut targets: BTreeMap<u8, Vec3> = self.actors.iter().filter(|(_, b)| b.live()).map(|(id, b)| (*id, unsafe { engine::position(b.ptr) })).collect();
+        let mut targets: BTreeMap<u8, Vec3> = self
+            .actors
+            .iter()
+            .filter(|(_, b)| b.live())
+            .map(|(id, b)| (*id, unsafe { engine::position(b.ptr) }))
+            .collect();
         targets.insert(LOCAL_ID.load(Relaxed) as u8, me_pos);
         for t in targets.values_mut() {
             t.z += 0.5;
         }
         targets.remove(&0);
-        let fired_lately = self.last_local_shot.is_some_and(|t| t.elapsed() < Duration::from_millis(1500));
+        let fired_lately = self
+            .last_local_shot
+            .is_some_and(|t| t.elapsed() < Duration::from_millis(1500));
         let hurt_test = std::mem::take(&mut self.test_hurt_copy);
         let hurt_key = (hurt_test > 0.0)
             .then(|| {
                 self.amb_peds
                     .iter()
-                    .filter(|(_, (a, e, _, _))| a.live() && e.flags & revived_proto::ambient_flags::DEAD == 0 && unsafe { engine::ped_vehicle(a.ptr).is_none() })
-                    .map(|(k, (a, _, _, _))| (unsafe { engine::position(a.ptr) }.distance(me_pos), *k))
+                    .filter(|(_, (a, e, _, _))| {
+                        a.live()
+                            && e.flags & revived_proto::ambient_flags::DEAD == 0
+                            && unsafe { engine::ped_vehicle(a.ptr).is_none() }
+                    })
+                    .map(|(k, (a, _, _, _))| {
+                        (unsafe { engine::position(a.ptr) }.distance(me_pos), *k)
+                    })
                     .min_by(|x, y| x.0.total_cmp(&y.0))
                     .map(|(_, k)| k)
             })
@@ -3098,14 +3917,18 @@ impl World {
             self.last_local_shot = Some(Instant::now());
         }
         let fired_lately = fired_lately || hurt_key.is_some();
-        let (n_dmg_by, n_dmg_clear) = (self.native(N_HAS_ENTITY_BEEN_DAMAGED_BY_ENTITY), self.native(N_CLEAR_ENTITY_LAST_DAMAGE_ENTITY));
+        let (n_dmg_by, n_dmg_clear) = (
+            self.native(N_HAS_ENTITY_BEEN_DAMAGED_BY_ENTITY),
+            self.native(N_CLEAR_ENTITY_LAST_DAMAGE_ENTITY),
+        );
         let local_dmg_ok = unsafe { ped_comp(4, engine::local_ped()) };
         let n_test_bullet = self.native(N_SHOOT_SINGLE_BULLET_IGNORE_ENTITY);
         // After a test bullet the next passes count as "we fired".
         if hurt_test >= 999.0 {
             self.last_local_shot = Some(Instant::now());
         }
-        self.amb_copy_health.retain(|k, _| self.amb_peds.contains_key(k));
+        self.amb_copy_health
+            .retain(|k, _| self.amb_peds.contains_key(k));
         for (a, e, _, last_nav) in self.amb_peds.values_mut() {
             let ptr = a.ptr;
             let p = &ptr;
@@ -3118,7 +3941,16 @@ impl World {
             }
             if let Some(n) = n_no_collide {
                 if unsafe { engine::position(*p) }.distance(me_pos) < 3.0 {
-                    unsafe { cmd::invoke(n, Args::new().handle(Handle(engine::script_handle(*p))).handle(me_handle).bool(true), 0) };
+                    unsafe {
+                        cmd::invoke(
+                            n,
+                            Args::new()
+                                .handle(Handle(engine::script_handle(*p)))
+                                .handle(me_handle)
+                                .bool(true),
+                            0,
+                        )
+                    };
                     NO_COLLIDE_TICKS.fetch_add(1, Relaxed);
                 }
             }
@@ -3141,10 +3973,25 @@ impl World {
                             unsafe {
                                 let at = engine::position(*p);
                                 let d = at.distance(me_pos).max(0.5);
-                                let from = Vec3::new(at.x + (me_pos.x - at.x) / d, at.y + (me_pos.y - at.y) / d, at.z + 0.35);
+                                let from = Vec3::new(
+                                    at.x + (me_pos.x - at.x) / d,
+                                    at.y + (me_pos.y - at.y) / d,
+                                    at.z + 0.35,
+                                );
                                 cmd::invoke(
                                     f,
-                                    Args::new().vec3(from).vec3(Vec3::new(at.x, at.y, at.z + 0.3)).i32(25).bool(true).u32(0x7f02_43fe).handle(me_handle).bool(true).f32(-1.0).bool(false).handle(me_handle).handle(Handle::NONE),
+                                    Args::new()
+                                        .vec3(from)
+                                        .vec3(Vec3::new(at.x, at.y, at.z + 0.3))
+                                        .i32(25)
+                                        .bool(true)
+                                        .u32(0x7f02_43fe)
+                                        .handle(me_handle)
+                                        .bool(true)
+                                        .f32(-1.0)
+                                        .bool(false)
+                                        .handle(me_handle)
+                                        .handle(Handle::NONE),
                                     0,
                                 );
                             }
@@ -3154,11 +4001,25 @@ impl World {
                     }
                 }
                 if fired_lately {
-                    if let (Some(nh), Some(nc), true) = (n_dmg_by, n_dmg_clear, unsafe { ped_comp(4, *p) } && local_dmg_ok) {
+                    if let (Some(nh), Some(nc), true) = (
+                        n_dmg_by,
+                        n_dmg_clear,
+                        unsafe { ped_comp(4, *p) } && local_dmg_ok,
+                    ) {
                         // SAFETY: both peds have the component the query reads without a check.
                         unsafe {
                             let hp = Handle(engine::script_handle(*p));
-                            if cmd::invoke(nh, Args::new().handle(hp).handle(me_handle).bool(true).bool(false), 1).bool() {
+                            if cmd::invoke(
+                                nh,
+                                Args::new()
+                                    .handle(hp)
+                                    .handle(me_handle)
+                                    .bool(true)
+                                    .bool(false),
+                                1,
+                            )
+                            .bool()
+                            {
                                 cmd::invoke(nc, Args::new().handle(hp), 0);
                                 took = took.max(30.0);
                                 NPC_HITS_BY_RECORD.fetch_add(1, Relaxed);
@@ -3175,10 +4036,17 @@ impl World {
                     }
                 }
                 if took > 0.0 {
-                    let acc = self.amb_copy_hurt.entry(e.key).or_insert((0.0, Instant::now()));
+                    let acc = self
+                        .amb_copy_hurt
+                        .entry(e.key)
+                        .or_insert((0.0, Instant::now()));
                     acc.0 += took;
                 }
-                if self.amb_copy_hurt.get(&e.key).is_some_and(|(_, t)| t.elapsed() >= Duration::from_millis(200)) {
+                if self
+                    .amb_copy_hurt
+                    .get(&e.key)
+                    .is_some_and(|(_, t)| t.elapsed() >= Duration::from_millis(200))
+                {
                     if let Some((dmg, _)) = self.amb_copy_hurt.remove(&e.key) {
                         if let Ok(mut q) = super::AMBIENT_KILLS_OUT.lock() {
                             q.push((e.key, 0x80 | (dmg / 2.0).ceil().clamp(1.0, 127.0) as u8));
@@ -3190,7 +4058,11 @@ impl World {
             // A110: our copy died here (shot, run over...) while the host's ped lives: tell the host once, so
             // the ped dies there and, through the host's report, on every other screen. A dead copy is left be.
             if unsafe { engine::death_state(*p) } >= g::death_state::DYING {
-                if e.flags & revived_proto::ambient_flags::DEAD == 0 && a.high_since.is_some_and(|t| t.elapsed() >= Duration::from_secs(2)) && kill_sent.insert(e.key) {
+                if e.flags & revived_proto::ambient_flags::DEAD == 0
+                    && a.high_since
+                        .is_some_and(|t| t.elapsed() >= Duration::from_secs(2))
+                    && kill_sent.insert(e.key)
+                {
                     if let Ok(mut q) = super::AMBIENT_KILLS_OUT.lock() {
                         q.push((e.key, 1));
                     }
@@ -3200,22 +4072,35 @@ impl World {
             }
             // A110: down but alive (knocked out, knocked over, writhing). The host's ped is down: so is the
             // copy. The copy went down here first (a player's punch, a car): the host is told, once.
-            if e.flags & revived_proto::ambient_flags::DEAD == 0 && unsafe { engine::ped_vehicle(*p) }.is_none() {
+            if e.flags & revived_proto::ambient_flags::DEAD == 0
+                && unsafe { engine::ped_vehicle(*p) }.is_none()
+            {
                 let hd = Handle(unsafe { engine::script_handle(*p) });
-                let ask = |n: Option<usize>| n.is_some_and(|n| unsafe { cmd::invoke(n, Args::new().handle(hd), 1).bool() });
+                let ask = |n: Option<usize>| {
+                    n.is_some_and(|n| unsafe { cmd::invoke(n, Args::new().handle(hd), 1).bool() })
+                };
                 // c93-53: the writhe query reads a component unchecked; only a ped that has it is asked.
                 let n_writhe = n_writhe.filter(|_| unsafe { ped_has_writhe(*p) });
-                let down_here = (3..g::death_state::DYING).contains(&unsafe { engine::death_state(*p) }) || ask(n_writhe) || ask(n_ragdoll);
+                let down_here = (3..g::death_state::DYING)
+                    .contains(&unsafe { engine::death_state(*p) })
+                    || ask(n_writhe)
+                    || ask(n_ragdoll);
                 // What the host is told: the title's own "downed" state or writhing. A copy that only went
                 // limp for a moment (bumped by a car copy, put on a spot) is not a reason to knock the
                 // original out for 20 s: in c93-48 that happened to a police officer walking up to the host.
-                let down_to_report = unsafe { engine::death_state(*p) } == g::death_state::DOWNED || ask(n_writhe);
+                let down_to_report =
+                    unsafe { engine::death_state(*p) } == g::death_state::DOWNED || ask(n_writhe);
                 let host_down = ped_act(e).flags & act::DOWN != 0;
                 let ours = ko_at.get(&e.key).copied();
                 if host_down {
-                    if !down_here && ours.is_none_or(|t| t.elapsed() >= Duration::from_secs(4)) && unsafe { ped_has_tasks(*p) } {
+                    if !down_here
+                        && ours.is_none_or(|t| t.elapsed() >= Duration::from_secs(4))
+                        && unsafe { ped_has_tasks(*p) }
+                    {
                         if let Some(n) = n_ko {
-                            unsafe { cmd::invoke(n, Args::new().handle(hd).i32(KO_MS).bool(false), 0) };
+                            unsafe {
+                                cmd::invoke(n, Args::new().handle(hd).i32(KO_MS).bool(false), 0)
+                            };
                             ko_at.insert(e.key, Instant::now());
                             NPC_KOS_COPIED.fetch_add(1, Relaxed);
                         }
@@ -3232,11 +4117,17 @@ impl World {
                             unsafe {
                                 // A downed ped is got up the title's way (viper's heal: health back, downed
                                 // bits cleared); then its tasks are dropped so it stands.
-                                if engine::death_state(*p) == g::death_state::DOWNED && ped_has_health(*p) {
+                                if engine::death_state(*p) == g::death_state::DOWNED
+                                    && ped_has_health(*p)
+                                {
                                     engine::heal(*p);
                                 }
                                 if let Some(n) = n_clear_now {
-                                    cmd::invoke(n, Args::new().handle(hd).bool(false).bool(false), 0);
+                                    cmd::invoke(
+                                        n,
+                                        Args::new().handle(hd).bool(false).bool(false),
+                                        0,
+                                    );
                                 }
                             }
                             ko_at.insert(e.key, Instant::now() - Duration::from_secs(4));
@@ -3244,7 +4135,11 @@ impl World {
                         Some(_) => {}
                         // It went down here: tell the host (once per copy).
                         None => {
-                            if down_to_report && a.high_since.is_some_and(|t| t.elapsed() >= Duration::from_secs(2)) && down_sent.insert(e.key) {
+                            if down_to_report
+                                && a.high_since
+                                    .is_some_and(|t| t.elapsed() >= Duration::from_secs(2))
+                                && down_sent.insert(e.key)
+                            {
                                 if let Ok(mut q) = super::AMBIENT_KILLS_OUT.lock() {
                                     q.push((e.key, 2));
                                 }
@@ -3256,7 +4151,11 @@ impl World {
                 }
             }
             // A driver: the host reported it at its car's spot. Keep it in the driven copy there.
-            if let Some((car, _)) = driven_cars.iter().filter(|(_, c)| c.distance(at) < 3.0).min_by(|x, y| x.1.distance(at).total_cmp(&y.1.distance(at))) {
+            if let Some((car, _)) = driven_cars
+                .iter()
+                .filter(|(_, c)| c.distance(at) < 3.0)
+                .min_by(|x, y| x.1.distance(at).total_cmp(&y.1.distance(at)))
+            {
                 candidates += 1;
                 unsafe {
                     if engine::ped_vehicle(*p) != Some(*car) {
@@ -3287,14 +4186,25 @@ impl World {
                         if engine::death_state(*p) == g::death_state::DOWNED && ped_has_health(*p) {
                             engine::heal(*p);
                             if let Some(n) = n_clear_now {
-                                cmd::invoke(n, Args::new().handle(Handle(engine::script_handle(*p))).bool(false).bool(false), 0);
+                                cmd::invoke(
+                                    n,
+                                    Args::new()
+                                        .handle(Handle(engine::script_handle(*p)))
+                                        .bool(false)
+                                        .bool(false),
+                                    0,
+                                );
                             }
                             set_health(*p, 0.0);
                             DOWNED_SHOTS.fetch_add(1, Relaxed);
                         }
-                        if !kill_npc(*p, n_force_death) && engine::death_state(*p) < g::death_state::DYING && !ped_has_health(*p) {
+                        if !kill_npc(*p, n_force_death)
+                            && engine::death_state(*p) < g::death_state::DYING
+                            && !ped_has_health(*p)
+                        {
                             if let Some(f) = n_copy_bullet {
-                                let owner = killer_body.map_or(Handle::NONE, |b| Handle(engine::script_handle(b)));
+                                let owner = killer_body
+                                    .map_or(Handle::NONE, |b| Handle(engine::script_handle(b)));
                                 deadly_bullet(f, *p, owner, COPY_DEATH_SHOTS.load(Relaxed) as u32);
                                 COPY_DEATH_SHOTS.fetch_add(1, Relaxed);
                             }
@@ -3324,13 +4234,25 @@ impl World {
                 // A123 (c93-106-dry): a clerk at his counter is in a scenario and intimidated at once. His copy
                 // was given the scenario here and never got as far as the reaction below (20 tries, none
                 // held: the scenario was started again over each one). Frightened comes first.
-                let react = (act.flags | test_act.get(&key).copied().unwrap_or(0)) & (act::COWER | act::SURRENDER);
+                let react = (act.flags | test_act.get(&key).copied().unwrap_or(0))
+                    & (act::COWER | act::SURRENDER);
                 if react == 0 && act_on && act.scenario != 0 && at.distance(me_pos) >= 1.5 {
                     if scn_started.get(&key) != Some(&act.scenario) {
                         if let (Some(n), true) = (n_scn, ped_has_tasks(*p)) {
                             engine::set_entity_position(*p, at, true);
                             engine::set_entity_heading(*p, ped_yaw(e));
-                            cmd::invoke(n, Args::new().handle(hd).u32(act.scenario).i32(-1).bool(true).u32(0).f32(-1.0).bool(false), 0);
+                            cmd::invoke(
+                                n,
+                                Args::new()
+                                    .handle(hd)
+                                    .u32(act.scenario)
+                                    .i32(-1)
+                                    .bool(true)
+                                    .u32(0)
+                                    .f32(-1.0)
+                                    .bool(false),
+                                0,
+                            );
                             scn_started.insert(key, act.scenario);
                             ACT_SCENARIOS.fetch_add(1, Relaxed);
                         }
@@ -3358,13 +4280,24 @@ impl World {
                     // not"). A copy that does not have the task 2 s after it was given gets it once more
                     // towards a player's body, and after two misses the cower task instead.
                     let misses = intim_miss.get(&key).copied().unwrap_or(0);
-                    let mode = if SURRENDER_MODE.load(Relaxed) == 0 && misses >= 2 { 2 } else { SURRENDER_MODE.load(Relaxed) };
-                    let intim = react & act::SURRENDER != 0 && mode == 0;
-                    let has_intim = ped_task_list(*p).iter().any(|t| t.0 == TASK_TYPE_INTIMIDATED);
-                    let due = if intim {
-                        cower_at.get(&key).is_none_or(|t| t.elapsed() >= Duration::from_secs(2)) && !has_intim
+                    let mode = if SURRENDER_MODE.load(Relaxed) == 0 && misses >= 2 {
+                        2
                     } else {
-                        cower_at.get(&key).is_none_or(|t| t.elapsed() >= Duration::from_secs(3))
+                        SURRENDER_MODE.load(Relaxed)
+                    };
+                    let intim = react & act::SURRENDER != 0 && mode == 0;
+                    let has_intim = ped_task_list(*p)
+                        .iter()
+                        .any(|t| t.0 == TASK_TYPE_INTIMIDATED);
+                    let due = if intim {
+                        cower_at
+                            .get(&key)
+                            .is_none_or(|t| t.elapsed() >= Duration::from_secs(2))
+                            && !has_intim
+                    } else {
+                        cower_at
+                            .get(&key)
+                            .is_none_or(|t| t.elapsed() >= Duration::from_secs(3))
                     };
                     if due && ped_has_tasks(*p) {
                         if intim && cower_at.contains_key(&key) {
@@ -3372,17 +4305,49 @@ impl World {
                             INTIM_MISSES.fetch_add(1, Relaxed);
                         }
                         let alive = |b: &usize| engine::death_state(*b) < g::death_state::DYING;
-                        let nearest = |l: &[usize]| l.iter().copied().filter(alive).min_by(|x, y| engine::position(*x).distance(cur).total_cmp(&engine::position(*y).distance(cur)));
-                        let from = if misses == 0 { nearest(&players_here) } else { nearest(&bodies_here).or_else(|| nearest(&players_here)) };
-                        let from_h = from.map_or(Handle::NONE, |b| Handle(engine::script_handle(b)));
+                        let nearest = |l: &[usize]| {
+                            l.iter().copied().filter(alive).min_by(|x, y| {
+                                engine::position(*x)
+                                    .distance(cur)
+                                    .total_cmp(&engine::position(*y).distance(cur))
+                            })
+                        };
+                        let from = if misses == 0 {
+                            nearest(&players_here)
+                        } else {
+                            nearest(&bodies_here).or_else(|| nearest(&players_here))
+                        };
+                        let from_h =
+                            from.map_or(Handle::NONE, |b| Handle(engine::script_handle(b)));
                         let given = if react & act::SURRENDER != 0 && mode != 2 {
                             match (mode, n_intim, n_hands, from) {
                                 (0, Some(n), _, Some(_)) => {
-                                    cmd::invoke(n, Args::new().handle(hd).handle(from_h).i32(0).bool(false).bool(false).bool(false).bool(false).bool(false), 1);
+                                    cmd::invoke(
+                                        n,
+                                        Args::new()
+                                            .handle(hd)
+                                            .handle(from_h)
+                                            .i32(0)
+                                            .bool(false)
+                                            .bool(false)
+                                            .bool(false)
+                                            .bool(false)
+                                            .bool(false),
+                                        1,
+                                    );
                                     true
                                 }
                                 (_, _, Some(n), _) => {
-                                    cmd::invoke(n, Args::new().handle(hd).i32(4000).handle(from_h).i32(-1).i32(0), 0);
+                                    cmd::invoke(
+                                        n,
+                                        Args::new()
+                                            .handle(hd)
+                                            .i32(4000)
+                                            .handle(from_h)
+                                            .i32(-1)
+                                            .i32(0),
+                                        0,
+                                    );
                                     true
                                 }
                                 _ => false,
@@ -3393,7 +4358,11 @@ impl World {
                         if given {
                             NPC_SURRENDERS.fetch_add(1, Relaxed);
                         } else if let Some(n) = n_cower {
-                            cmd::invoke(n, Args::new().handle(hd).i32(4000).handle(Handle::NONE).i32(0), 0);
+                            cmd::invoke(
+                                n,
+                                Args::new().handle(hd).i32(4000).handle(Handle::NONE).i32(0),
+                                0,
+                            );
                             NPC_COWERS.fetch_add(1, Relaxed);
                         }
                         cower_at.insert(key, Instant::now());
@@ -3429,7 +4398,10 @@ impl World {
                 // title's go-to-while-aiming task, standing or moving as the original does.
                 if let Some((weapon, target, cflags, _)) = combat.get(&key).copied() {
                     arm(a, weapon);
-                    if cflags & revived_proto::combat_flags::AIMING != 0 && aim_handler != 0 && a.weapon_shown != 0 {
+                    if cflags & revived_proto::combat_flags::AIMING != 0
+                        && aim_handler != 0
+                        && a.weapon_shown != 0
+                    {
                         let aim = targets.get(&target).copied().unwrap_or_else(|| {
                             let h = ped_yaw(e);
                             Vec3::new(at.x - h.sin() * 20.0, at.y + h.cos() * 20.0, at.z + 0.5)
@@ -3439,14 +4411,32 @@ impl World {
                         let len = (d.x * d.x + d.y * d.y).sqrt().max(0.1);
                         // A standing copy gets a goal 4 m towards its target and a move ratio of 0: it never
                         // arrives, so the gun stays up (c93-27, as for players' bodies).
-                        let goal = if standing { Vec3::new(cur.x + d.x / len * 4.0, cur.y + d.y / len * 4.0, cur.z) } else { at };
-                        let moved = a.aim_at.is_none_or(|(x, g)| x.distance(aim) > 1.5 || g.distance(goal) > 1.0);
-                        let due = last_nav.is_none_or(|t| t.elapsed() >= Duration::from_millis(3000));
-                        let settle = last_nav.is_none_or(|t| t.elapsed() >= Duration::from_millis(400));
+                        let goal = if standing {
+                            Vec3::new(cur.x + d.x / len * 4.0, cur.y + d.y / len * 4.0, cur.z)
+                        } else {
+                            at
+                        };
+                        let moved = a
+                            .aim_at
+                            .is_none_or(|(x, g)| x.distance(aim) > 1.5 || g.distance(goal) > 1.0);
+                        let due =
+                            last_nav.is_none_or(|t| t.elapsed() >= Duration::from_millis(3000));
+                        let settle =
+                            last_nav.is_none_or(|t| t.elapsed() >= Duration::from_millis(400));
                         if due || (moved && settle) {
                             a.aim_at = Some((aim, goal));
                             *last_nav = Some(Instant::now());
-                            Self::grey_aim_task(aim_handler, hd, goal, aim, if standing { 0.0 } else { mbr_for_speed(speed).max(1.0) });
+                            Self::grey_aim_task(
+                                aim_handler,
+                                hd,
+                                goal,
+                                aim,
+                                if standing {
+                                    0.0
+                                } else {
+                                    mbr_for_speed(speed).max(1.0)
+                                },
+                            );
                             NPC_AIM_TASKS.fetch_add(1, Relaxed);
                         }
                         continue;
@@ -3458,11 +4448,18 @@ impl World {
                 if speed < 0.25 {
                     // The host's ped stands: stand on its spot facing its way (people talking face each
                     // other; a copy that only stopped walking faced wherever its path left it).
-                    if err > 0.6 && last_nav.is_none_or(|t| t.elapsed() >= Duration::from_millis(300)) {
+                    if err > 0.6
+                        && last_nav.is_none_or(|t| t.elapsed() >= Duration::from_millis(300))
+                    {
                         *last_nav = Some(Instant::now());
-                        cmd::call(&g::TASK_NAV_TO_COORD, Args::new().handle(hd).vec3(at).f32(1.0), 0);
+                        cmd::call(
+                            &g::TASK_NAV_TO_COORD,
+                            Args::new().handle(hd).vec3(at).f32(1.0),
+                            0,
+                        );
                     } else if err <= 0.6 {
-                        let dh = (engine::heading(*p) - ped_yaw(e)).rem_euclid(std::f32::consts::TAU);
+                        let dh =
+                            (engine::heading(*p) - ped_yaw(e)).rem_euclid(std::f32::consts::TAU);
                         if dh.min(std::f32::consts::TAU - dh) > 0.35 {
                             engine::set_entity_heading(*p, ped_yaw(e));
                         }
@@ -3472,16 +4469,32 @@ impl World {
                 // Walking: head for where the host's ped will be in 0.6 s, at its gait, one notch faster
                 // when behind by more than 1.2 m (catch up instead of trailing), refreshed 4 times a second.
                 let lead = 0.6;
-                let goal = Vec3::new(at.x + (e.vel[0] * lead).clamp(-4.0, 4.0), at.y + (e.vel[1] * lead).clamp(-4.0, 4.0), at.z);
+                let goal = Vec3::new(
+                    at.x + (e.vel[0] * lead).clamp(-4.0, 4.0),
+                    at.y + (e.vel[1] * lead).clamp(-4.0, 4.0),
+                    at.z,
+                );
                 if last_nav.is_none_or(|t| t.elapsed() >= Duration::from_millis(250)) {
                     *last_nav = Some(Instant::now());
                     // The host ped's own move blend ratio when the title gave one; else from its speed, by what
                     // the host's walkers measured in c93-37 (0.21 → 0.8 m/s, 0.59 → 1.2, 0.79 → 1.4, 0.89 →
                     // 1.6, 2.0 → over 2 m/s). Every walker used to get 1.0, about 1.7 m/s: faster than nearly
                     // all of them, so a copy overshot, stopped and started again.
-                    let base = if act.mbr > 0.0 { act.mbr } else { mbr_for_speed(speed) };
-                    let gait = if err > 1.2 { (base + 0.3).min(3.0) } else { base };
-                    cmd::call(&g::TASK_NAV_TO_COORD, Args::new().handle(hd).vec3(goal).f32(gait), 0);
+                    let base = if act.mbr > 0.0 {
+                        act.mbr
+                    } else {
+                        mbr_for_speed(speed)
+                    };
+                    let gait = if err > 1.2 {
+                        (base + 0.3).min(3.0)
+                    } else {
+                        base
+                    };
+                    cmd::call(
+                        &g::TASK_NAV_TO_COORD,
+                        Args::new().handle(hd).vec3(goal).f32(gait),
+                        0,
+                    );
                 }
             }
         }
@@ -3511,30 +4524,60 @@ impl World {
         ) else {
             return;
         };
-        let target = unsafe { cmd::invoke(n_entering, Args::new().handle(me).bool(false), 2).handle() };
+        let target =
+            unsafe { cmd::invoke(n_entering, Args::new().handle(me).bool(false), 2).handle() };
         if target.is_none() {
             return;
         }
-        let Some((id, car)) = self.cars.iter().find(|(_, c)| c.live() && unsafe { engine::script_handle(c.ptr) }[0] == target.0[0]).map(|(id, c)| (*id, c.ptr)) else {
+        let Some((id, car)) = self
+            .cars
+            .iter()
+            .find(|(_, c)| c.live() && unsafe { engine::script_handle(c.ptr) }[0] == target.0[0])
+            .map(|(id, c)| (*id, c.ptr))
+        else {
             return;
         };
-        let Some(body) = self.actors.get(&id).map(|a| a.ptr) else { return };
+        let Some(body) = self.actors.get(&id).map(|a| a.ptr) else {
+            return;
+        };
         if unsafe { engine::ped_vehicle(body) } != Some(car) {
             return;
         }
         unsafe {
             let want = cmd::invoke(n_seat_try, Args::new().handle(me), 1).i32();
-            let theirs = cmd::invoke(n_seat_of, Args::new().handle(Handle(engine::script_handle(body))), 1).i32();
+            let theirs = cmd::invoke(
+                n_seat_of,
+                Args::new().handle(Handle(engine::script_handle(body))),
+                1,
+            )
+            .i32();
             if want != theirs {
                 return;
             }
             cmd::invoke(n_clear, Args::new().handle(me).bool(false).bool(false), 0);
             JACKS_BLOCKED.fetch_add(1, Relaxed);
-            if let (Some(n_free), Some(n_enter)) = (self.native(N_IS_VEHICLE_SEAT_FREE), self.native(N_TASK_ENTER_VEHICLE)) {
+            if let (Some(n_free), Some(n_enter)) = (
+                self.native(N_IS_VEHICLE_SEAT_FREE),
+                self.native(N_TASK_ENTER_VEHICLE),
+            ) {
                 let h = Handle(engine::script_handle(car));
                 // The first free seat that is not theirs (front passenger first).
-                if let Some(seat) = [0, 1, 2, -1].into_iter().filter(|s| *s != theirs).find(|s| cmd::invoke(n_free, Args::new().handle(h).i32(*s), 1).bool()) {
-                    cmd::invoke(n_enter, Args::new().handle(me).handle(h).i32(-1).i32(seat).f32(1.0).i32(1), 0);
+                if let Some(seat) = [0, 1, 2, -1]
+                    .into_iter()
+                    .filter(|s| *s != theirs)
+                    .find(|s| cmd::invoke(n_free, Args::new().handle(h).i32(*s), 1).bool())
+                {
+                    cmd::invoke(
+                        n_enter,
+                        Args::new()
+                            .handle(me)
+                            .handle(h)
+                            .i32(-1)
+                            .i32(seat)
+                            .f32(1.0)
+                            .i32(1),
+                        0,
+                    );
                 }
             }
         }
@@ -3550,20 +4593,34 @@ impl World {
         if !*ON.get_or_init(|| std::env::var("REVIVED_VEH_STATUS").map_or(true, |v| v != "0")) {
             return;
         }
-        if self.veh_status_at.is_some_and(|t| t.elapsed() < Duration::from_millis(250)) {
+        if self
+            .veh_status_at
+            .is_some_and(|t| t.elapsed() < Duration::from_millis(250))
+        {
             return;
         }
         self.veh_status_at = Some(Instant::now());
-        let Some(n) = VehNatives::get(self) else { return };
+        let Some(n) = VehNatives::get(self) else {
+            return;
+        };
         // (1) and (2): what to read.
         let mut read: Vec<(u16, usize)> = Vec::new();
         if let Some(car) = unsafe { engine::ped_vehicle(local) } {
             read.push((0, car));
         }
         if AMBIENT_HOST.load(Relaxed) & 0x100 != 0 {
-            let keys: Vec<u16> = self.amb_last_keys.iter().filter(|(kind, _)| *kind == revived_proto::AmbientKind::Vehicle as u8).map(|(_, k)| *k).collect();
+            let keys: Vec<u16> = self
+                .amb_last_keys
+                .iter()
+                .filter(|(kind, _)| *kind == revived_proto::AmbientKind::Vehicle as u8)
+                .map(|(_, k)| *k)
+                .collect();
             if !keys.is_empty() {
-                let by_key: BTreeMap<u16, usize> = engine::Pool::Vehicles.live().into_iter().map(|c| ((unsafe { engine::entity_id(c) } & 0xffff) as u16, c)).collect();
+                let by_key: BTreeMap<u16, usize> = engine::Pool::Vehicles
+                    .live()
+                    .into_iter()
+                    .map(|c| ((unsafe { engine::entity_id(c) } & 0xffff) as u16, c))
+                    .collect();
                 for i in 0..12.min(keys.len()) {
                     let k = keys[(self.veh_status_cursor + i) % keys.len()];
                     if let (true, Some(c)) = (k != 0, by_key.get(&k)) {
@@ -3601,9 +4658,12 @@ impl World {
             let bits = unsafe { n.read(car) };
             let last = self.veh_status_sent.get(&key).copied();
             // Health wobbles by a point or two: a change of less than 8 (of 250) alone is not sent.
-            let differs = |a: [u8; 6], b: [u8; 6]| a[..4] != b[..4] || a[4].abs_diff(b[4]) >= 8 || a[5].abs_diff(b[5]) >= 8;
+            let differs = |a: [u8; 6], b: [u8; 6]| {
+                a[..4] != b[..4] || a[4].abs_diff(b[4]) >= 8 || a[5].abs_diff(b[5]) >= 8
+            };
             let changed = last.map_or(differs(bits, VEH_PRISTINE), |(b, _)| differs(b, bits));
-            let resend = differs(bits, VEH_PRISTINE) && last.is_some_and(|(_, t)| t.elapsed() >= Duration::from_secs(15));
+            let resend = differs(bits, VEH_PRISTINE)
+                && last.is_some_and(|(_, t)| t.elapsed() >= Duration::from_secs(15));
             if changed || resend {
                 self.veh_status_sent.insert(key, (bits, Instant::now()));
                 if let Ok(mut q) = super::VEHICLE_STATUS_OUT.lock() {
@@ -3619,21 +4679,36 @@ impl World {
             self.veh_status_sent.remove(&0);
         }
         // (3) apply.
-        let incoming: Vec<(u8, u16, [u8; 6])> = super::VEHICLE_STATUS_IN.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
+        let incoming: Vec<(u8, u16, [u8; 6])> = super::VEHICLE_STATUS_IN
+            .lock()
+            .map(|mut q| std::mem::take(&mut *q))
+            .unwrap_or_default();
         for (id, key, bits) in incoming {
             self.veh_status_want.insert((id, key), bits);
         }
         let live: Vec<usize> = engine::Pool::Vehicles.live();
         self.veh_status_have.retain(|c, _| live.contains(c));
-        let wants: Vec<((u8, u16), [u8; 6])> = self.veh_status_want.iter().map(|(k, v)| (*k, *v)).collect();
+        let wants: Vec<((u8, u16), [u8; 6])> =
+            self.veh_status_want.iter().map(|(k, v)| (*k, *v)).collect();
         for ((id, key), bits) in wants {
             let car = if id != 0 {
-                self.cars.get(&id).filter(|c| c.live() && c.settled.is_some()).map(|c| c.ptr)
+                self.cars
+                    .get(&id)
+                    .filter(|c| c.live() && c.settled.is_some())
+                    .map(|c| c.ptr)
             } else {
-                self.amb_cars.get(&key).or_else(|| self.amb_parked.get(&key)).filter(|(c, _, _)| c.live() && (c.settled.is_some() || c.adopted)).map(|(c, _, _)| c.ptr)
+                self.amb_cars
+                    .get(&key)
+                    .or_else(|| self.amb_parked.get(&key))
+                    .filter(|(c, _, _)| c.live() && (c.settled.is_some() || c.adopted))
+                    .map(|(c, _, _)| c.ptr)
             };
             let Some(car) = car else { continue };
-            let have = self.veh_status_have.get(&car).copied().unwrap_or(VEH_PRISTINE);
+            let have = self
+                .veh_status_have
+                .get(&car)
+                .copied()
+                .unwrap_or(VEH_PRISTINE);
             if have != bits {
                 unsafe { n.apply(car, have, bits) };
                 self.veh_status_have.insert(car, bits);
@@ -3643,7 +4718,13 @@ impl World {
         // Wants for vehicles that are gone do not pile up.
         if self.veh_status_want.len() > 300 {
             let (cars, amb, parked) = (&self.cars, &self.amb_cars, &self.amb_parked);
-            self.veh_status_want.retain(|(id, key), _| if *id != 0 { cars.contains_key(id) } else { amb.contains_key(key) || parked.contains_key(key) });
+            self.veh_status_want.retain(|(id, key), _| {
+                if *id != 0 {
+                    cars.contains_key(id)
+                } else {
+                    amb.contains_key(key) || parked.contains_key(key)
+                }
+            });
         }
     }
 
@@ -3655,8 +4736,12 @@ impl World {
                 self.wanted.insert(id, (level, Instant::now()));
             }
         }
-        self.wanted.retain(|_, (_, t)| t.elapsed() < Duration::from_secs(25));
-        if self.wanted_at.is_some_and(|t| t.elapsed() < Duration::from_secs(1)) {
+        self.wanted
+            .retain(|_, (_, t)| t.elapsed() < Duration::from_secs(25));
+        if self
+            .wanted_at
+            .is_some_and(|t| t.elapsed() < Duration::from_secs(1))
+        {
             return;
         }
         self.wanted_at = Some(Instant::now());
@@ -3669,12 +4754,16 @@ impl World {
             static ON: OnceLock<bool> = OnceLock::new();
             let h = AMBIENT_HOST.load(Relaxed);
             let host = (h & 0xff) as u8;
-            let cap = *ON.get_or_init(|| std::env::var("REVIVED_WANTED_CAP").map_or(true, |v| v != "0"))
+            let cap = *ON
+                .get_or_init(|| std::env::var("REVIVED_WANTED_CAP").map_or(true, |v| v != "0"))
                 && host != 0
                 && h & 0x100 == 0
                 && self.wanted.get(&host).is_some_and(|(l, _)| *l > 0);
             if cap != self.wanted_capped.is_some() {
-                if let (Some(get), Some(set)) = (self.native(N_GET_MAX_WANTED_LEVEL), self.native(N_SET_MAX_WANTED_LEVEL)) {
+                if let (Some(get), Some(set)) = (
+                    self.native(N_GET_MAX_WANTED_LEVEL),
+                    self.native(N_SET_MAX_WANTED_LEVEL),
+                ) {
                     // SAFETY: two commands without entity arguments (fn 0x3E86760, fn 0x3E90B70).
                     unsafe {
                         match self.wanted_capped.take() {
@@ -3692,15 +4781,28 @@ impl World {
                 }
             }
         }
-        let Some(n) = self.native(N_GET_PLAYER_WANTED_LEVEL) else { return };
+        let Some(n) = self.native(N_GET_PLAYER_WANTED_LEVEL) else {
+            return;
+        };
         // SAFETY: the local player's ped; the native resolves the handle itself (fn 0x3E885A0).
-        let level = unsafe { cmd::invoke(n, Args::new().handle(Handle(engine::script_handle(local))), 1).i32() }.clamp(0, 6) as u8;
+        let level = unsafe {
+            cmd::invoke(
+                n,
+                Args::new().handle(Handle(engine::script_handle(local))),
+                1,
+            )
+            .i32()
+        }
+        .clamp(0, 6) as u8;
         LOCAL_WANTED.store(level as u32, Relaxed);
         let due = match self.wanted_sent {
             Some((l, t)) => l != level || (level > 0 && t.elapsed() >= Duration::from_secs(10)),
             None => level > 0,
         };
-        let again = level == 0 && self.wanted_zero_again.is_some_and(|t| t.elapsed() >= Duration::from_secs(2));
+        let again = level == 0
+            && self
+                .wanted_zero_again
+                .is_some_and(|t| t.elapsed() >= Duration::from_secs(2));
         if due || again {
             self.wanted_zero_again = (due && level == 0).then(Instant::now);
             self.wanted_sent = Some((level, Instant::now()));
@@ -3720,23 +4822,49 @@ impl World {
     fn npc_combat_host(&mut self, local: usize) {
         static ON: OnceLock<bool> = OnceLock::new();
         let hosting = AMBIENT_HOST.load(Relaxed) & 0x100 != 0;
-        if !hosting || !ambient_peds_on() || !*ON.get_or_init(|| std::env::var("REVIVED_NPC_COMBAT").map_or(true, |v| v != "0")) {
+        if !hosting
+            || !ambient_peds_on()
+            || !*ON.get_or_init(|| std::env::var("REVIVED_NPC_COMBAT").map_or(true, |v| v != "0"))
+        {
             self.npc_combat.clear();
             self.law_peds.clear();
             return;
         }
-        let (Some(n_target), Some(n_shooting)) = (self.native(N_GET_CURRENT_TARGET_FOR_PED), self.native(N_IS_PED_SHOOTING)) else { return };
-        let (n_cover_aim, n_cover_go, n_group) =
-            (self.native(N_IS_PED_AIMING_FROM_COVER), self.native(N_IS_PED_GOING_INTO_COVER), self.native(N_GET_PED_RELATIONSHIP_GROUP_HASH));
+        let (Some(n_target), Some(n_shooting)) = (
+            self.native(N_GET_CURRENT_TARGET_FOR_PED),
+            self.native(N_IS_PED_SHOOTING),
+        ) else {
+            return;
+        };
+        let (n_cover_aim, n_cover_go, n_group) = (
+            self.native(N_IS_PED_AIMING_FROM_COVER),
+            self.native(N_IS_PED_GOING_INTO_COVER),
+            self.native(N_GET_PED_RELATIONSHIP_GROUP_HASH),
+        );
         let my_id = LOCAL_ID.load(Relaxed) as u8;
-        let bodies: Vec<(u8, usize)> = self.actors.iter().filter(|(_, a)| a.live()).map(|(id, a)| (*id, a.ptr)).collect();
-        if self.npc_combat_at.is_none_or(|t| t.elapsed() >= Duration::from_millis(250)) {
+        let bodies: Vec<(u8, usize)> = self
+            .actors
+            .iter()
+            .filter(|(_, a)| a.live())
+            .map(|(id, a)| (*id, a.ptr))
+            .collect();
+        if self
+            .npc_combat_at
+            .is_none_or(|t| t.elapsed() >= Duration::from_millis(250))
+        {
             self.npc_combat_at = Some(Instant::now());
             // SAFETY: live pool peds with the components the natives read (checked per ped).
             unsafe {
                 let me = engine::position(local);
-                let centres: Vec<Vec3> = std::iter::once(me).chain(bodies.iter().map(|(_, b)| engine::position(*b))).collect();
-                let ours: Vec<usize> = bodies.iter().map(|(_, b)| *b).chain(self.amb_peds.values().map(|(a, _, _, _)| a.ptr)).chain(std::iter::once(local)).collect();
+                let centres: Vec<Vec3> = std::iter::once(me)
+                    .chain(bodies.iter().map(|(_, b)| engine::position(*b)))
+                    .collect();
+                let ours: Vec<usize> = bodies
+                    .iter()
+                    .map(|(_, b)| *b)
+                    .chain(self.amb_peds.values().map(|(a, _, _, _)| a.ptr))
+                    .chain(std::iter::once(local))
+                    .collect();
                 let mut seen: BTreeSet<u16> = BTreeSet::new();
                 self.law_peds.clear();
                 for ped in engine::Pool::Peds.live() {
@@ -3744,13 +4872,18 @@ impl World {
                         continue;
                     }
                     let at = engine::position(ped);
-                    if !centres.iter().any(|c| c.distance(at) <= 100.0) || engine::death_state(ped) != 0 || !ped_has_tasks(ped) {
+                    if !centres.iter().any(|c| c.distance(at) <= 100.0)
+                        || engine::death_state(ped) != 0
+                        || !ped_has_tasks(ped)
+                    {
                         continue;
                     }
                     let hd = Handle(engine::script_handle(ped));
                     // Police: the "COP" relationship group (c93-47: 4 peds with it arrived 70 s after the host
                     // got a wanted level; none before). In their car or on foot.
-                    let law = n_group.is_some_and(|n| cmd::invoke(n, Args::new().handle(hd), 1).u32() == REL_GROUP_COP);
+                    let law = n_group.is_some_and(|n| {
+                        cmd::invoke(n, Args::new().handle(hd), 1).u32() == REL_GROUP_COP
+                    });
                     // c93-49: 10 police peds within 60 m were all skipped here because they have no health
                     // component (peds sitting in vehicles don't); only the on-foot work below needs it.
                     if law {
@@ -3773,25 +4906,62 @@ impl World {
                     }
                     seen.insert(key);
                     let t = cmd::invoke(n_target, Args::new().handle(hd), 2).handle();
-                    let target_ptr = if t.is_none() { 0 } else { cmd::entity_from_handle(t) };
+                    let target_ptr = if t.is_none() {
+                        0
+                    } else {
+                        cmd::entity_from_handle(t)
+                    };
                     let target = if target_ptr == 0 {
                         0
                     } else if target_ptr == local {
                         my_id
                     } else {
-                        bodies.iter().find(|(_, b)| *b == target_ptr).map_or(0, |(id, _)| *id)
+                        bodies
+                            .iter()
+                            .find(|(_, b)| *b == target_ptr)
+                            .map_or(0, |(id, _)| *id)
                     };
-                    let cover = full && [n_cover_aim, n_cover_go].into_iter().flatten().any(|n| cmd::invoke(n, Args::new().handle(hd), 1).i32() != 0);
+                    let cover = full
+                        && [n_cover_aim, n_cover_go]
+                            .into_iter()
+                            .flatten()
+                            .any(|n| cmd::invoke(n, Args::new().handle(hd), 1).i32() != 0);
                     use revived_proto::combat_flags as cf;
-                    let flags = if target_ptr != 0 { cf::COMBAT | cf::AIMING } else { 0 } | if cover { cf::COVER } else { 0 } | if law { cf::LAW } else { 0 };
-                    let c = self.npc_combat.entry(key).or_insert(NpcCombat { ped, weapon, target, flags, shots: 0, shot_at: None, sent: None, ammo: None });
+                    let flags = if target_ptr != 0 {
+                        cf::COMBAT | cf::AIMING
+                    } else {
+                        0
+                    } | if cover { cf::COVER } else { 0 }
+                        | if law { cf::LAW } else { 0 };
+                    let c = self.npc_combat.entry(key).or_insert(NpcCombat {
+                        ped,
+                        weapon,
+                        target,
+                        flags,
+                        shots: 0,
+                        shot_at: None,
+                        sent: None,
+                        ammo: None,
+                    });
                     (c.ped, c.weapon, c.target, c.flags) = (ped, weapon, target, flags);
                 }
                 // No longer armed, dead or gone: the followers hear "no weapon" now and once more in a second.
-                let again: Vec<u16> = self.combat_gone.iter().filter(|(k, t)| t.elapsed() >= Duration::from_secs(1) && !seen.contains(k)).map(|(k, _)| *k).collect();
-                self.combat_gone.retain(|(_, t)| t.elapsed() < Duration::from_secs(1));
-                let gone: Vec<u16> = self.npc_combat.keys().filter(|k| !seen.contains(k)).copied().collect();
-                self.combat_gone.extend(gone.iter().map(|k| (*k, Instant::now())));
+                let again: Vec<u16> = self
+                    .combat_gone
+                    .iter()
+                    .filter(|(k, t)| t.elapsed() >= Duration::from_secs(1) && !seen.contains(k))
+                    .map(|(k, _)| *k)
+                    .collect();
+                self.combat_gone
+                    .retain(|(_, t)| t.elapsed() < Duration::from_secs(1));
+                let gone: Vec<u16> = self
+                    .npc_combat
+                    .keys()
+                    .filter(|k| !seen.contains(k))
+                    .copied()
+                    .collect();
+                self.combat_gone
+                    .extend(gone.iter().map(|k| (*k, Instant::now())));
                 for key in gone.into_iter().chain(again) {
                     self.npc_combat.remove(&key);
                     if let Ok(mut q) = super::AMBIENT_COMBAT_OUT.lock() {
@@ -3808,8 +4978,18 @@ impl World {
                 continue;
             }
             // SAFETY: a live ped that had its task component a moment ago.
-            let shooting = unsafe { cmd::invoke(n_shooting, Args::new().handle(Handle(engine::script_handle(c.ped))), 1).bool() };
-            if shooting && c.shot_at.is_none_or(|t| t.elapsed() >= Duration::from_millis(90)) {
+            let shooting = unsafe {
+                cmd::invoke(
+                    n_shooting,
+                    Args::new().handle(Handle(engine::script_handle(c.ped))),
+                    1,
+                )
+                .bool()
+            };
+            if shooting
+                && c.shot_at
+                    .is_none_or(|t| t.elapsed() >= Duration::from_millis(90))
+            {
                 c.shot_at = Some(Instant::now());
                 c.shots = c.shots.wrapping_add(1);
                 NPC_SHOTS_SEEN.fetch_add(1, Relaxed);
@@ -3829,7 +5009,10 @@ impl World {
             c.ammo = ammo;
             let now = (c.weapon, c.target, c.flags, c.shots);
             let due = match c.sent {
-                Some((s, t)) => (s != now && t.elapsed() >= Duration::from_millis(120)) || t.elapsed() >= Duration::from_secs(3),
+                Some((s, t)) => {
+                    (s != now && t.elapsed() >= Duration::from_millis(120))
+                        || t.elapsed() >= Duration::from_secs(3)
+                }
                 None => true,
             };
             if due {
@@ -3843,10 +5026,17 @@ impl World {
             }
         }
         // Police and a wanted player who follows us.
-        if self.law_sent_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(2)) && !self.law_peds.is_empty() {
+        if self
+            .law_sent_at
+            .is_none_or(|t| t.elapsed() >= Duration::from_secs(2))
+            && !self.law_peds.is_empty()
+        {
             self.law_sent_at = Some(Instant::now());
-            let Some(n_combat) = self.native(N_TASK_COMBAT_PED) else { return };
-            self.law_tasked.retain(|_, (_, t)| t.elapsed() < Duration::from_secs(60));
+            let Some(n_combat) = self.native(N_TASK_COMBAT_PED) else {
+                return;
+            };
+            self.law_tasked
+                .retain(|_, (_, t)| t.elapsed() < Duration::from_secs(60));
             for (id, body) in &bodies {
                 if self.wanted.get(id).is_none_or(|(l, _)| *l == 0) {
                     continue;
@@ -3856,7 +5046,12 @@ impl World {
                     let at = engine::position(*body);
                     let hb = Handle(engine::script_handle(*body));
                     let mut sent = 0;
-                    for cop in self.law_peds.iter().copied().filter(|c| engine::Pool::Peds.slot_of(*c).is_some()) {
+                    for cop in self
+                        .law_peds
+                        .iter()
+                        .copied()
+                        .filter(|c| engine::Pool::Peds.slot_of(*c).is_some())
+                    {
                         if sent >= 4 {
                             break;
                         }
@@ -3871,11 +5066,25 @@ impl World {
                         // Once per officer and player in 20 s: asked again every 2 s (c93-47: 8 times in 15 s
                         // for one officer) the task starts over each time and never gets anywhere.
                         let cop_id = engine::entity_id(cop);
-                        if self.law_tasked.get(&cop_id).is_some_and(|(p, t)| p == id && t.elapsed() < Duration::from_secs(20)) {
+                        if self
+                            .law_tasked
+                            .get(&cop_id)
+                            .is_some_and(|(p, t)| p == id && t.elapsed() < Duration::from_secs(20))
+                        {
                             continue;
                         }
                         self.law_tasked.insert(cop_id, (*id, Instant::now()));
-                        cmd::invoke(n_combat, Args::new().handle(hc).handle(hb).u32(0).i32(16).i32(0).i32(0), 0);
+                        cmd::invoke(
+                            n_combat,
+                            Args::new()
+                                .handle(hc)
+                                .handle(hb)
+                                .u32(0)
+                                .i32(16)
+                                .i32(0)
+                                .i32(0),
+                            0,
+                        );
                         LAW_SENT.fetch_add(1, Relaxed);
                         sent += 1;
                     }
@@ -3888,8 +5097,14 @@ impl World {
     /// are played here: a bullet from our copy towards the copy's target, with damage only when the target
     /// is the local player (what an NPC's bullet does to a player is decided on that player's screen).
     fn npc_combat_apply(&mut self, local: usize) {
-        let incoming: Vec<(u16, u32, u8, u8, u8)> = super::AMBIENT_COMBAT_IN.lock().map(|mut q| q.drain(..).collect()).unwrap_or_default();
-        let following = { let h = AMBIENT_HOST.load(Relaxed); h & 0xff != 0 && h & 0x100 == 0 };
+        let incoming: Vec<(u16, u32, u8, u8, u8)> = super::AMBIENT_COMBAT_IN
+            .lock()
+            .map(|mut q| q.drain(..).collect())
+            .unwrap_or_default();
+        let following = {
+            let h = AMBIENT_HOST.load(Relaxed);
+            h & 0xff != 0 && h & 0x100 == 0
+        };
         if !following {
             self.amb_combat.clear();
             self.amb_combat_shots.clear();
@@ -3906,9 +5121,20 @@ impl World {
         // Proof for the fire task: armed copies the title says are firing this tick.
         if let Some(n) = n_shooting {
             for key in self.amb_combat.keys() {
-                if let Some((a, _, _, _)) = self.amb_peds.get(key).filter(|(a, _, _, _)| a.live() && a.weapon_shown != 0) {
+                if let Some((a, _, _, _)) = self
+                    .amb_peds
+                    .get(key)
+                    .filter(|(a, _, _, _)| a.live() && a.weapon_shown != 0)
+                {
                     // SAFETY: a live ped; the native checks the component it reads (fn 0x2144960).
-                    if unsafe { cmd::invoke(n, Args::new().handle(Handle(engine::script_handle(a.ptr))), 1).bool() } {
+                    if unsafe {
+                        cmd::invoke(
+                            n,
+                            Args::new().handle(Handle(engine::script_handle(a.ptr))),
+                            1,
+                        )
+                        .bool()
+                    } {
                         NPC_COPY_SHOOTING_TICKS.fetch_add(1, Relaxed);
                     }
                 }
@@ -3918,7 +5144,12 @@ impl World {
         let test = std::mem::take(&mut self.test_copy_fire);
         let incoming: Vec<(u16, u32, u8, u8, u8)> = incoming
             .into_iter()
-            .chain(self.amb_combat.iter().filter(|_| test > 0).map(|(k, (w, t, f, n))| (*k, *w, *t, *f, n.wrapping_add(test))))
+            .chain(
+                self.amb_combat
+                    .iter()
+                    .filter(|_| test > 0)
+                    .map(|(k, (w, t, f, n))| (*k, *w, *t, *f, n.wrapping_add(test))),
+            )
             .collect();
         for (key, weapon, target, flags, shots) in incoming {
             if weapon == 0 {
@@ -3930,16 +5161,29 @@ impl World {
             NPC_COMBAT_HEARD.fetch_add(1, Relaxed);
             let played = self.amb_combat_shots.insert(key, shots);
             let fresh = played.map_or(0, |p| shots.wrapping_sub(p)).min(4);
-            let Some((copy, shown)) = self.amb_peds.get(&key).filter(|(a, _, _, _)| a.live()).map(|(a, _, _, _)| (a.ptr, a.weapon_shown)) else { continue };
+            let Some((copy, shown)) = self
+                .amb_peds
+                .get(&key)
+                .filter(|(a, _, _, _)| a.live())
+                .map(|(a, _, _, _)| (a.ptr, a.weapon_shown))
+            else {
+                continue;
+            };
             // The copy fires its own gun for as long as the shots take: the title's "force fire while aiming"
             // (fn 0x44E77E0: needs the gun task 0x152 the aim task above gives it; sets its target entity,
             // the firing pattern and a fire time in ms). Blanks, so the firing animation, flash and sound
             // play and the only bullets are the ones below. The tester (0.0.63): officers shooting at
             // another player show no firing animation on the client.
             if fresh > 0 && shown != 0 && npc_fire_task() {
-                let target_ptr = if target == my_id { Some(local) } else { self.actors.get(&target).filter(|b| b.live()).map(|b| b.ptr) };
+                let target_ptr = if target == my_id {
+                    Some(local)
+                } else {
+                    self.actors.get(&target).filter(|b| b.live()).map(|b| b.ptr)
+                };
                 // SAFETY: live peds; the worker checks the ped's task component itself (fn 0x4EACC20).
-                if let (Some(n), Some(tp), true) = (n_force_fire, target_ptr, unsafe { ped_has_tasks(copy) }) {
+                if let (Some(n), Some(tp), true) =
+                    (n_force_fire, target_ptr, unsafe { ped_has_tasks(copy) })
+                {
                     unsafe {
                         let hc = Handle(engine::script_handle(copy));
                         if let Some(nb) = n_blanks {
@@ -3948,19 +5192,33 @@ impl World {
                         if let Some(na) = n_inf_ammo {
                             cmd::invoke(na, Args::new().handle(hc).bool(true), 0);
                         }
-                        cmd::invoke(n, Args::new().handle(hc).handle(Handle(engine::script_handle(tp))).i32(450 * fresh as i32).u32(FIRING_PATTERN_BURST).bool(false), 0);
+                        cmd::invoke(
+                            n,
+                            Args::new()
+                                .handle(hc)
+                                .handle(Handle(engine::script_handle(tp)))
+                                .i32(450 * fresh as i32)
+                                .u32(FIRING_PATTERN_BURST)
+                                .bool(false),
+                            0,
+                        );
                     }
                     NPC_FIRE_TASKS.fetch_add(1, Relaxed);
                 }
             }
-            let (Some(f), true) = (n_bullet, fresh > 0 && shown != 0) else { continue };
+            let (Some(f), true) = (n_bullet, fresh > 0 && shown != 0) else {
+                continue;
+            };
             // SAFETY: live peds; the bullet native as for players' shots (A78).
             unsafe {
                 let at = engine::position(copy);
                 let aim = if target == my_id {
                     Some(engine::position(local))
                 } else {
-                    self.actors.get(&target).filter(|b| b.live()).map(|b| engine::position(b.ptr))
+                    self.actors
+                        .get(&target)
+                        .filter(|b| b.live())
+                        .map(|b| engine::position(b.ptr))
                 };
                 let aim = aim.unwrap_or_else(|| {
                     let h = engine::heading(copy);
@@ -3969,23 +5227,43 @@ impl World {
                 let d = Vec3::new(aim.x - at.x, aim.y - at.y, 0.0);
                 let len = (d.x * d.x + d.y * d.y).sqrt().max(0.1);
                 let (fx, fy) = (d.x / len, d.y / len);
-                let from = Vec3::new(at.x + fx * 0.6 + fy * 0.2, at.y + fy * 0.6 - fx * 0.2, at.z + 0.45);
+                let from = Vec3::new(
+                    at.x + fx * 0.6 + fy * 0.2,
+                    at.y + fy * 0.6 - fx * 0.2,
+                    at.z + 0.45,
+                );
                 for i in 0..fresh {
                     // Spread: up to 0.45 m off the chest, different for each bullet (no random source needed).
                     let n = NPC_SHOTS_PLAYED.fetch_add(1, Relaxed) as f32 + i as f32;
                     let (sx, sz) = ((n * 2.399).sin() * 0.45, (n * 1.618).cos() * 0.35);
                     let to = Vec3::new(aim.x + fy * sx, aim.y - fx * sx, aim.z + 0.35 + sz);
-                    let damage = if target == my_id { npc_bullet_damage() } else { 0 };
+                    let damage = if target == my_id {
+                        npc_bullet_damage()
+                    } else {
+                        0
+                    };
                     cmd::invoke(
                         f,
-                        Args::new().vec3(from).vec3(to).i32(damage).bool(true).u32(shown).handle(Handle::NONE).bool(true).f32(-1.0).bool(false).handle(Handle::NONE).handle(Handle::NONE),
+                        Args::new()
+                            .vec3(from)
+                            .vec3(to)
+                            .i32(damage)
+                            .bool(true)
+                            .u32(shown)
+                            .handle(Handle::NONE)
+                            .bool(true)
+                            .f32(-1.0)
+                            .bool(false)
+                            .handle(Handle::NONE)
+                            .handle(Handle::NONE),
                         0,
                     );
                 }
             }
         }
         self.amb_combat.retain(|k, _| self.amb_peds.contains_key(k));
-        self.amb_combat_shots.retain(|k, _| self.amb_combat.contains_key(k));
+        self.amb_combat_shots
+            .retain(|k, _| self.amb_combat.contains_key(k));
     }
 
     /// A116 (world host only): NPCs do not react to another player's gunfire, because on this game that
@@ -3997,12 +5275,23 @@ impl World {
         let scares = std::mem::take(&mut self.scares);
         let aims = std::mem::take(&mut self.aim_scares);
         static ON: OnceLock<bool> = OnceLock::new();
-        if (scares.is_empty() && aims.is_empty()) || AMBIENT_HOST.load(Relaxed) & 0x100 == 0 || !*ON.get_or_init(|| std::env::var("REVIVED_NPC_SCARE").map_or(true, |v| v != "0")) {
+        if (scares.is_empty() && aims.is_empty())
+            || AMBIENT_HOST.load(Relaxed) & 0x100 == 0
+            || !*ON.get_or_init(|| std::env::var("REVIVED_NPC_SCARE").map_or(true, |v| v != "0"))
+        {
             return;
         }
-        let Some(n_flee) = self.native(N_TASK_FLEE_PED) else { return };
-        let bodies: Vec<usize> = self.actors.values().filter(|a| a.live()).map(|a| a.ptr).collect();
-        self.scared.retain(|_, t| t.elapsed() < Duration::from_secs(60));
+        let Some(n_flee) = self.native(N_TASK_FLEE_PED) else {
+            return;
+        };
+        let bodies: Vec<usize> = self
+            .actors
+            .values()
+            .filter(|a| a.live())
+            .map(|a| a.ptr)
+            .collect();
+        self.scared
+            .retain(|_, t| t.elapsed() < Duration::from_secs(60));
         // A gun pointed their way by another player: the NPCs on foot within 12 m in front of that player's
         // body (inside about 35 degrees of where it faces) run, as they do from the local player's gun.
         for (body, at, heading) in aims {
@@ -4024,17 +5313,35 @@ impl World {
                     let to = engine::position(ped);
                     let (dx, dy) = (to.x - at.x, to.y - at.y);
                     let d = (dx * dx + dy * dy).sqrt();
-                    if !(0.5..=12.0).contains(&d) || (dx * fx + dy * fy) / d < 0.82 || (to.z - at.z).abs() > 3.0 {
+                    if !(0.5..=12.0).contains(&d)
+                        || (dx * fx + dy * fy) / d < 0.82
+                        || (to.z - at.z).abs() > 3.0
+                    {
                         continue;
                     }
-                    if engine::ped_vehicle(ped).is_some() || engine::death_state(ped) != g::death_state::ALIVE || !ped_has_tasks(ped) {
+                    if engine::ped_vehicle(ped).is_some()
+                        || engine::death_state(ped) != g::death_state::ALIVE
+                        || !ped_has_tasks(ped)
+                    {
                         continue;
                     }
                     let id = engine::entity_id(ped);
-                    if self.scared.get(&id).is_some_and(|t| t.elapsed() < Duration::from_secs(15)) {
+                    if self
+                        .scared
+                        .get(&id)
+                        .is_some_and(|t| t.elapsed() < Duration::from_secs(15))
+                    {
                         continue;
                     }
-                    cmd::invoke(n_flee, Args::new().handle(Handle(engine::script_handle(ped))).handle(from).i32(0).i32(0), 0);
+                    cmd::invoke(
+                        n_flee,
+                        Args::new()
+                            .handle(Handle(engine::script_handle(ped)))
+                            .handle(from)
+                            .i32(0)
+                            .i32(0),
+                        0,
+                    );
                     self.scared.insert(id, Instant::now());
                     NPC_SCARED_BY_AIM.fetch_add(1, Relaxed);
                     n += 1;
@@ -4057,16 +5364,32 @@ impl World {
                     continue;
                 }
                 unsafe {
-                    if engine::ped_vehicle(ped).is_some() || engine::position(ped).distance(at) > 30.0 || engine::death_state(ped) != g::death_state::ALIVE || !ped_has_tasks(ped) {
+                    if engine::ped_vehicle(ped).is_some()
+                        || engine::position(ped).distance(at) > 30.0
+                        || engine::death_state(ped) != g::death_state::ALIVE
+                        || !ped_has_tasks(ped)
+                    {
                         continue;
                     }
                     let id = engine::entity_id(ped);
-                    if self.scared.get(&id).is_some_and(|t| t.elapsed() < Duration::from_secs(15)) {
+                    if self
+                        .scared
+                        .get(&id)
+                        .is_some_and(|t| t.elapsed() < Duration::from_secs(15))
+                    {
                         continue;
                     }
                     // TASK_FLEE_PED(ped, from, int, flags): handler 0x44C5260 → fn 0x44E8D00; the two numbers are
                     // a value set on the task and a flag word (fn 0x5B4DBC0 tests its bits), both left at 0.
-                    cmd::invoke(n_flee, Args::new().handle(Handle(engine::script_handle(ped))).handle(from).i32(0).i32(0), 0);
+                    cmd::invoke(
+                        n_flee,
+                        Args::new()
+                            .handle(Handle(engine::script_handle(ped)))
+                            .handle(from)
+                            .i32(0)
+                            .i32(0),
+                        0,
+                    );
                     self.scared.insert(id, Instant::now());
                     NPC_SCARED.fetch_add(1, Relaxed);
                     n += 1;
@@ -4084,16 +5407,31 @@ impl World {
         if !*ON.get_or_init(|| std::env::var("REVIVED_WEATHER_SYNC").map_or(true, |v| v != "0")) {
             return;
         }
-        if self.weather_read.is_some_and(|t| t.elapsed() < Duration::from_secs(1)) {
+        if self
+            .weather_read
+            .is_some_and(|t| t.elapsed() < Duration::from_secs(1))
+        {
             return;
         }
         self.weather_read = Some(Instant::now());
-        let (Some(get), Some(set)) = (self.native(N_GET_CURR_WEATHER_STATE), self.native(N_SET_CURR_WEATHER_STATE)) else { return };
+        let (Some(get), Some(set)) = (
+            self.native(N_GET_CURR_WEATHER_STATE),
+            self.native(N_SET_CURR_WEATHER_STATE),
+        ) else {
+            return;
+        };
         let (mut prev, mut next, mut blend) = (0u32, 0u32, 0f32);
         // SAFETY: the handler passes its three arguments on as pointers the title writes a u32, a u32 and an
         // f32 through (handler 0x3E889D0 → fn 0x3EAF0F0); ours live across the call.
         unsafe {
-            cmd::invoke(get, Args::new().u64(&mut prev as *mut u32 as u64).u64(&mut next as *mut u32 as u64).u64(&mut blend as *mut f32 as u64), 0);
+            cmd::invoke(
+                get,
+                Args::new()
+                    .u64(&mut prev as *mut u32 as u64)
+                    .u64(&mut next as *mut u32 as u64)
+                    .u64(&mut blend as *mut f32 as u64),
+                0,
+            );
         }
         if !blend.is_finite() {
             return;
@@ -4117,18 +5455,25 @@ impl World {
             return (0.0, 0.0);
         }
         let hd = Handle(unsafe { engine::script_handle(ped) });
-        let q = |w: &mut World, hash: u64, extra: Option<bool>| -> Option<viper_rt::command::Results> {
-            let f = w.native(hash)?;
-            let mut a = Args::new();
-            a.handle(hd);
-            if let Some(b) = extra {
-                a.bool(b);
-            }
-            Some(unsafe { cmd::invoke(f, &a, 1) })
+        let q =
+            |w: &mut World, hash: u64, extra: Option<bool>| -> Option<viper_rt::command::Results> {
+                let f = w.native(hash)?;
+                let mut a = Args::new();
+                a.handle(hd);
+                if let Some(b) = extra {
+                    a.bool(b);
+                }
+                Some(unsafe { cmd::invoke(f, &a, 1) })
+            };
+        let yes = |w: &mut World, hash: u64, extra: Option<bool>| {
+            q(w, hash, extra).is_some_and(|r| r.bool())
         };
-        let yes = |w: &mut World, hash: u64, extra: Option<bool>| q(w, hash, extra).is_some_and(|r| r.bool());
         let in_scn = yes(self, N_IS_PED_ACTIVE_IN_SCENARIO, Some(false));
-        let scenario = if in_scn { q(self, N_GET_SCENARIO_POINT_TYPE_PED_IS_USING, None).map_or(0, |r| r.u32()) } else { 0 };
+        let scenario = if in_scn {
+            q(self, N_GET_SCENARIO_POINT_TYPE_PED_IS_USING, None).map_or(0, |r| r.u32())
+        } else {
+            0
+        };
         let mut flags = 0;
         if yes(self, N_IS_PED_RUNNING_MOBILE_PHONE_TASK, Some(false)) {
             flags |= act::PHONE;
@@ -4161,28 +5506,48 @@ impl World {
         // not yet calling it dying. It was reported as neither down nor dead, and its copy got up and walked
         // (the tester's c93-71 m26: "the dead npc gets up and walks around for client").
         let ds = unsafe { engine::death_state(ped) };
-        if (ds >= 3 && ds < g::death_state::DYING) || (unsafe { ped_has_writhe(ped) } && yes(self, N_IS_PED_IN_WRITHE, None)) || yes(self, N_IS_PED_RAGDOLL, None) {
+        if (ds >= 3 && ds < g::death_state::DYING)
+            || (unsafe { ped_has_writhe(ped) } && yes(self, N_IS_PED_IN_WRITHE, None))
+            || yes(self, N_IS_PED_RAGDOLL, None)
+        {
             flags |= act::DOWN;
         }
         let mbr = q(self, N_GET_PED_DESIRED_MOVE_BLEND_RATIO, None).map_or(0.0, |r| r.f32());
-        ped_act_pack(PedAct { scenario, mbr: if mbr.is_finite() { mbr } else { 0.0 }, flags })
+        ped_act_pack(PedAct {
+            scenario,
+            mbr: if mbr.is_finite() { mbr } else { 0.0 },
+            flags,
+        })
     }
 
     /// A116: the police within 120 m as this game has them (the title's own peds or, with `copies`, our
     /// copies of the host's): where, in a car or not, what the weapon readers say, who the target is, the
     /// task list. For finding out what a police ped that goes after a player looks like to the readers.
     pub(super) fn law_scan(&mut self, local: usize, copies: bool) -> Vec<String> {
-        let (Some(n_group), Some(n_target)) = (self.native(N_GET_PED_RELATIONSHIP_GROUP_HASH), self.native(N_GET_CURRENT_TARGET_FOR_PED)) else { return vec!["native missing".into()] };
+        let (Some(n_group), Some(n_target)) = (
+            self.native(N_GET_PED_RELATIONSHIP_GROUP_HASH),
+            self.native(N_GET_CURRENT_TARGET_FOR_PED),
+        ) else {
+            return vec!["native missing".into()];
+        };
         let n_shooting = self.native(N_IS_PED_SHOOTING);
         let bodies: Vec<(u8, usize)> = self.actors.iter().map(|(id, a)| (*id, a.ptr)).collect();
-        let mine: Vec<(u16, usize)> = self.amb_peds.iter().map(|(k, (a, _, _, _))| (*k, a.ptr)).collect();
+        let mine: Vec<(u16, usize)> = self
+            .amb_peds
+            .iter()
+            .map(|(k, (a, _, _, _))| (*k, a.ptr))
+            .collect();
         let mut out = Vec::new();
         // SAFETY: live pool peds; natives only on peds with the task and health components.
         unsafe {
             let me = engine::position(local);
             for ped in engine::Pool::Peds.live() {
                 let copy_key = mine.iter().find(|(_, p)| *p == ped).map(|(k, _)| *k);
-                if ped == local || bodies.iter().any(|(_, b)| *b == ped) || copy_key.is_some() != copies || !super::puppet::human_ped(ped) {
+                if ped == local
+                    || bodies.iter().any(|(_, b)| *b == ped)
+                    || copy_key.is_some() != copies
+                    || !super::puppet::human_ped(ped)
+                {
                     continue;
                 }
                 let d = engine::position(ped).distance(me);
@@ -4191,7 +5556,7 @@ impl World {
                 }
                 let hd = Handle(engine::script_handle(ped));
                 let group = cmd::invoke(n_group, Args::new().handle(hd), 1).u32();
-let full = ped_has_health(ped);
+                let full = ped_has_health(ped);
                 let model = engine::model_of(ped) as u32;
                 let hud = engine::held_weapon(ped) as u64 & 0x1_ffff_ffff;
                 let item = held_item(ped);
@@ -4201,10 +5566,27 @@ let full = ped_has_health(ped);
                     continue;
                 }
                 let t = cmd::invoke(n_target, Args::new().handle(hd), 2).handle();
-                let tp = if t.is_none() { 0 } else { cmd::entity_from_handle(t) };
-                let who = if tp == 0 { "none".to_string() } else if tp == local { "me".to_string() } else if let Some((id, _)) = bodies.iter().find(|(_, b)| *b == tp) { format!("player{id}") } else { "other".to_string() };
-                let shooting = n_shooting.is_some_and(|n| cmd::invoke(n, Args::new().handle(hd), 1).bool());
-                let tasks: Vec<String> = ped_task_list(ped).iter().filter(|t| t.3).map(|t| t.0.to_string()).collect();
+                let tp = if t.is_none() {
+                    0
+                } else {
+                    cmd::entity_from_handle(t)
+                };
+                let who = if tp == 0 {
+                    "none".to_string()
+                } else if tp == local {
+                    "me".to_string()
+                } else if let Some((id, _)) = bodies.iter().find(|(_, b)| *b == tp) {
+                    format!("player{id}")
+                } else {
+                    "other".to_string()
+                };
+                let shooting =
+                    n_shooting.is_some_and(|n| cmd::invoke(n, Args::new().handle(hd), 1).bool());
+                let tasks: Vec<String> = ped_task_list(ped)
+                    .iter()
+                    .filter(|t| t.3)
+                    .map(|t| t.0.to_string())
+                    .collect();
                 out.push(format!(
                     "law #{:04x} m={model:08x} grp={group:08x} d={d:.0} in_car={} health_comp={full} dead={} hud={hud:x} item={item:08x} slots={:x?} armed={armed} target={who} shooting={shooting} tasks=[{}]",
                     copy_key.map_or(engine::entity_id(ped) & 0xffff, u32::from), engine::ped_vehicle(ped).is_some(), engine::death_state(ped), equip_slots(ped), tasks.join(" ")
@@ -4221,16 +5603,38 @@ let full = ped_has_health(ped);
     /// `n` nearest on foot, then a count of every task type seen within 100 m (on foot and in cars).
     pub(super) fn ped_scan(&mut self, local: usize, n: usize, copies: bool) -> Vec<String> {
         let me = unsafe { engine::position(local) };
-        let ours: Vec<usize> = self.actors.values().map(|a| a.ptr).chain(self.amb_peds.values().map(|(a, _, _, _)| a.ptr)).collect();
+        let ours: Vec<usize> = self
+            .actors
+            .values()
+            .map(|a| a.ptr)
+            .chain(self.amb_peds.values().map(|(a, _, _, _)| a.ptr))
+            .collect();
         let mut peds: Vec<(f32, usize)> = engine::Pool::Peds
             .live()
             .into_iter()
-            .filter(|p| *p != local && super::puppet::human_ped(*p) && if copies { self.amb_peds.values().any(|(a, _, _, _)| a.ptr == *p) } else { !ours.contains(p) })
+            .filter(|p| {
+                *p != local
+                    && super::puppet::human_ped(*p)
+                    && if copies {
+                        self.amb_peds.values().any(|(a, _, _, _)| a.ptr == *p)
+                    } else {
+                        !ours.contains(p)
+                    }
+            })
             .map(|p| (unsafe { engine::position(p) }.distance(me), p))
             .filter(|(d, _)| *d <= 100.0)
             .collect();
         // Our copies are listed under the host's key, so a line here pairs with the host's line for that ped.
-        let key_of = |w: &World, p: usize| if copies { w.amb_peds.iter().find(|(_, (a, _, _, _))| a.ptr == p).map_or(0, |(k, _)| *k as u32) } else { (unsafe { engine::entity_id(p) }) & 0xffff };
+        let key_of = |w: &World, p: usize| {
+            if copies {
+                w.amb_peds
+                    .iter()
+                    .find(|(_, (a, _, _, _))| a.ptr == p)
+                    .map_or(0, |(k, _)| *k as u32)
+            } else {
+                (unsafe { engine::entity_id(p) }) & 0xffff
+            }
+        };
         peds.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut hist_foot: BTreeMap<u16, u32> = BTreeMap::new();
         let mut hist_car: BTreeMap<u16, u32> = BTreeMap::new();
@@ -4240,7 +5644,11 @@ let full = ped_has_health(ped);
         for (d, ped) in &peds {
             let in_car = unsafe { engine::ped_vehicle(*ped) }.is_some();
             let tasks = unsafe { ped_task_list(*ped) };
-            let h = if in_car { &mut hist_car } else { &mut hist_foot };
+            let h = if in_car {
+                &mut hist_car
+            } else {
+                &mut hist_foot
+            };
             for (t, _, _, on) in &tasks {
                 if *on {
                     *h.entry(*t).or_default() += 1;
@@ -4256,11 +5664,18 @@ let full = ped_has_health(ped);
             }
             shown += 1;
             if !unsafe { ped_has_tasks(*ped) } {
-                out.push(format!("ped #{:04x} m={:08x} d={d:.0} no task component: not queried", key_of(self, *ped), unsafe { engine::model_of(*ped) } as u32));
+                out.push(format!(
+                    "ped #{:04x} m={:08x} d={d:.0} no task component: not queried",
+                    key_of(self, *ped),
+                    unsafe { engine::model_of(*ped) } as u32
+                ));
                 continue;
             }
             let hd = Handle(unsafe { engine::script_handle(*ped) });
-            let q = |w: &mut World, hash: u64, extra: Option<bool>| -> Option<viper_rt::command::Results> {
+            let q = |w: &mut World,
+                     hash: u64,
+                     extra: Option<bool>|
+             -> Option<viper_rt::command::Results> {
                 let f = w.native(hash)?;
                 let mut a = Args::new();
                 a.handle(hd);
@@ -4269,7 +5684,9 @@ let full = ped_has_health(ped);
                 }
                 Some(unsafe { cmd::invoke(f, &a, 1) })
             };
-            let b = |w: &mut World, hash: u64, extra: Option<bool>| q(w, hash, extra).map_or('?', |r| if r.bool() { '1' } else { '0' });
+            let b = |w: &mut World, hash: u64, extra: Option<bool>| {
+                q(w, hash, extra).map_or('?', |r| if r.bool() { '1' } else { '0' })
+            };
             let scn: String = [
                 b(self, N_IS_PED_USING_ANY_SCENARIO, Some(false)),
                 b(self, N_IS_PED_USING_ANY_SCENARIO, Some(true)),
@@ -4280,27 +5697,92 @@ let full = ped_has_health(ped);
             ]
             .iter()
             .collect();
-            let scn_type = q(self, N_GET_SCENARIO_POINT_TYPE_PED_IS_USING, None).map_or(0, |r| r.u32());
-            let phone: String = [b(self, N_IS_PED_RUNNING_MOBILE_PHONE_TASK, Some(false)), b(self, N_IS_PED_RUNNING_MOBILE_PHONE_TASK, Some(true))].iter().collect();
-            let item: String = [b(self, N_IS_PED_RUNNING_TASK_ITEM_INTERACTION, Some(false)), b(self, N_IS_PED_RUNNING_TASK_ITEM_INTERACTION, Some(true))].iter().collect();
+            let scn_type =
+                q(self, N_GET_SCENARIO_POINT_TYPE_PED_IS_USING, None).map_or(0, |r| r.u32());
+            let phone: String = [
+                b(self, N_IS_PED_RUNNING_MOBILE_PHONE_TASK, Some(false)),
+                b(self, N_IS_PED_RUNNING_MOBILE_PHONE_TASK, Some(true)),
+            ]
+            .iter()
+            .collect();
+            let item: String = [
+                b(self, N_IS_PED_RUNNING_TASK_ITEM_INTERACTION, Some(false)),
+                b(self, N_IS_PED_RUNNING_TASK_ITEM_INTERACTION, Some(true)),
+            ]
+            .iter()
+            .collect();
             // Only for a ped the title says runs an item interaction (the state query has no null check).
             let has_item = item.contains('1');
-            let item_id = if has_item { [q(self, N_GET_ITEM_INTERACTION_ITEM_ID, Some(false)).map_or(0, |r| r.u32()), q(self, N_GET_ITEM_INTERACTION_ITEM_ID, Some(true)).map_or(0, |r| r.u32())] } else { [0, 0] };
-            let item_state = if has_item { q(self, N_GET_ITEM_INTERACTION_STATE, None).map_or(0, |r| r.u32()) } else { 0 };
+            let item_id = if has_item {
+                [
+                    q(self, N_GET_ITEM_INTERACTION_ITEM_ID, Some(false)).map_or(0, |r| r.u32()),
+                    q(self, N_GET_ITEM_INTERACTION_ITEM_ID, Some(true)).map_or(0, |r| r.u32()),
+                ]
+            } else {
+                [0, 0]
+            };
+            let item_state = if has_item {
+                q(self, N_GET_ITEM_INTERACTION_STATE, None).map_or(0, |r| r.u32())
+            } else {
+                0
+            };
             let grp = q(self, N_GET_PED_GROUP_INDEX, None).map_or(0, |r| r.u64());
-            let in_grp: String = [b(self, N_IS_PED_IN_GROUP, Some(false)), b(self, N_IS_PED_IN_GROUP, Some(true))].iter().collect();
-            let conv: String = [b(self, N_IS_PED_IN_ANY_CONVERSATION, Some(false)), b(self, N_IS_PED_IN_ANY_CONVERSATION, Some(true))].iter().collect();
+            let in_grp: String = [
+                b(self, N_IS_PED_IN_GROUP, Some(false)),
+                b(self, N_IS_PED_IN_GROUP, Some(true)),
+            ]
+            .iter()
+            .collect();
+            let conv: String = [
+                b(self, N_IS_PED_IN_ANY_CONVERSATION, Some(false)),
+                b(self, N_IS_PED_IN_ANY_CONVERSATION, Some(true)),
+            ]
+            .iter()
+            .collect();
             let carry = q(self, N_GET_FIRST_ENTITY_PED_IS_CARRYING, None).map_or(0, |r| r.u64());
             let mbr = q(self, N_GET_PED_DESIRED_MOVE_BLEND_RATIO, None).map_or(-1.0, |r| r.f32());
-            let gait: String = [b(self, N_IS_PED_STILL, None), b(self, N_IS_PED_WALKING, None), b(self, N_IS_PED_RUNNING, None)].iter().collect();
-            let down: String = [if unsafe { ped_has_writhe(*ped) } { b(self, N_IS_PED_IN_WRITHE, None) } else { '-' }, b(self, N_IS_PED_RAGDOLL, None), b(self, N_WAS_PED_KNOCKED_OUT, None), b(self, N_IS_PED_GETTING_UP, None), b(self, N_IS_PED_FATALLY_INJURED, None)].iter().collect();
+            let gait: String = [
+                b(self, N_IS_PED_STILL, None),
+                b(self, N_IS_PED_WALKING, None),
+                b(self, N_IS_PED_RUNNING, None),
+            ]
+            .iter()
+            .collect();
+            let down: String = [
+                if unsafe { ped_has_writhe(*ped) } {
+                    b(self, N_IS_PED_IN_WRITHE, None)
+                } else {
+                    '-'
+                },
+                b(self, N_IS_PED_RAGDOLL, None),
+                b(self, N_WAS_PED_KNOCKED_OUT, None),
+                b(self, N_IS_PED_GETTING_UP, None),
+                b(self, N_IS_PED_FATALLY_INJURED, None),
+            ]
+            .iter()
+            .collect();
             let dstate = unsafe { engine::death_state(*ped) };
             let v = unsafe { engine::velocity(*ped) }.map_or(0.0, |v| v.x.hypot(v.y));
             let at = unsafe { engine::position(*ped) };
-            let list: Vec<String> = tasks.iter().map(|(t, tree, lvl, on)| format!("{t}.{tree}.{lvl}{}", if *on { "" } else { "-" })).collect();
+            let list: Vec<String> = tasks
+                .iter()
+                .map(|(t, tree, lvl, on)| format!("{t}.{tree}.{lvl}{}", if *on { "" } else { "-" }))
+                .collect();
             // A123: cowering / intimidated as the title answers, and for a copy what its host reports.
-            let fear: String = [b(self, N_IS_PED_COWERING, None), b(self, N_IS_PED_INTIMIDATED, None)].iter().collect();
-            let host_act = if copies { self.amb_peds.values().find(|(a, _, _, _)| a.ptr == *ped).map_or(0, |(_, e, _, _)| ped_act(e).flags) } else { 0 };
+            let fear: String = [
+                b(self, N_IS_PED_COWERING, None),
+                b(self, N_IS_PED_INTIMIDATED, None),
+            ]
+            .iter()
+            .collect();
+            let host_act = if copies {
+                self.amb_peds
+                    .values()
+                    .find(|(a, _, _, _)| a.ptr == *ped)
+                    .map_or(0, |(_, e, _, _)| ped_act(e).flags)
+            } else {
+                0
+            };
             out.push(format!(
                 "ped #{:04x} m={:08x} at=({:.1},{:.1},{:.1}) h={:.2} d={d:.0} v={v:.2} mbr={mbr:.2} still/walk/run={gait} writhe/ragdoll/was_ko/getting_up/fatal={down} death_state={dstate} cower/intim={fear} host_act={host_act:02x} scn={scn} scn_type={scn_type:08x} phone={phone} item={item} item_id=[{:08x},{:08x}] item_state={item_state:08x} grp={grp:x} in_grp={in_grp} conv={conv} carry={carry:x} tasks=[{}]",
                 key_of(self, *ped),
@@ -4311,8 +5793,17 @@ let full = ped_has_health(ped);
                 list.join(" ")
             ));
         }
-        let fmt = |h: &BTreeMap<u16, u32>| h.iter().map(|(t, c)| format!("{t}x{c}")).collect::<Vec<_>>().join(" ");
-        out.push(format!("task_types on_foot({foot})=[{}] in_car({in_cars})=[{}]", fmt(&hist_foot), fmt(&hist_car)));
+        let fmt = |h: &BTreeMap<u16, u32>| {
+            h.iter()
+                .map(|(t, c)| format!("{t}x{c}"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        out.push(format!(
+            "task_types on_foot({foot})=[{}] in_car({in_cars})=[{}]",
+            fmt(&hist_foot),
+            fmt(&hist_car)
+        ));
         out
     }
 
@@ -4321,10 +5812,14 @@ let full = ped_has_health(ped);
     /// wander task, drivers its drive-wander task, peds in a scenario, down or dead stay as they are. From the
     /// next scan they are reported to the players who follow us like any other NPC here.
     fn adopt_copies(&mut self) {
-        let (n_wander, n_drive, n_visible) =
-            (self.native(N_TASK_WANDER_STANDARD), self.native(N_TASK_VEHICLE_DRIVE_WANDER), self.native(N_SET_ENTITY_VISIBLE));
+        let (n_wander, n_drive, n_visible) = (
+            self.native(N_TASK_WANDER_STANDARD),
+            self.native(N_TASK_VEHICLE_DRIVE_WANDER),
+            self.native(N_SET_ENTITY_VISIBLE),
+        );
         let scn = std::mem::take(&mut self.amb_ped_scn);
-        let (mut walkers, mut drivers, mut in_scn, mut still, mut lost) = (0u32, 0u32, 0u32, 0u32, 0u32);
+        let (mut walkers, mut drivers, mut in_scn, mut still, mut lost) =
+            (0u32, 0u32, 0u32, 0u32, 0u32);
         for (key, (mut a, e, _, _)) in std::mem::take(&mut self.amb_peds) {
             if !a.live() {
                 a.release_outfit();
@@ -4349,12 +5844,25 @@ let full = ped_has_health(ped);
                         cmd::invoke(n, Args::new().handle(h).bool(true), 0);
                     }
                 }
-                if engine::death_state(a.ptr) != 0 || e.flags & revived_proto::ambient_flags::DEAD != 0 {
+                if engine::death_state(a.ptr) != 0
+                    || e.flags & revived_proto::ambient_flags::DEAD != 0
+                {
                     still += 1;
                 } else if let Some(car) = engine::ped_vehicle(a.ptr) {
                     if let Some(n) = n_drive {
-                        let speed = (e.vel[0] * e.vel[0] + e.vel[1] * e.vel[1]).sqrt().clamp(8.0, 20.0);
-                        cmd::invoke(n, Args::new().handle(h).handle(Handle(engine::script_handle(car))).f32(speed).u32(DRIVE_STYLE_NORMAL).bool(false), 0);
+                        let speed = (e.vel[0] * e.vel[0] + e.vel[1] * e.vel[1])
+                            .sqrt()
+                            .clamp(8.0, 20.0);
+                        cmd::invoke(
+                            n,
+                            Args::new()
+                                .handle(h)
+                                .handle(Handle(engine::script_handle(car)))
+                                .f32(speed)
+                                .u32(DRIVE_STYLE_NORMAL)
+                                .bool(false),
+                            0,
+                        );
                     }
                     drivers += 1;
                 } else if scn.contains_key(&key) {
@@ -4398,14 +5906,26 @@ let full = ped_has_health(ped);
     /// marked dressed (the title dressed it).
     fn claim_ped(&mut self, model: u32, at: Vec3, in_car: bool, now: Instant) -> Option<Actor> {
         let local = engine::local_ped();
-        let taken: Vec<usize> = self.actors.values().map(|a| a.ptr).chain(self.amb_peds.values().map(|(a, _, _, _)| a.ptr)).chain(self.amb_swap.values().map(|s| s.0)).chain(std::iter::once(local)).collect();
+        let taken: Vec<usize> = self
+            .actors
+            .values()
+            .map(|a| a.ptr)
+            .chain(self.amb_peds.values().map(|(a, _, _, _)| a.ptr))
+            .chain(self.amb_swap.values().map(|s| s.0))
+            .chain(std::iter::once(local))
+            .collect();
         self.swap_candidate = None;
         // SAFETY: live pool peds; positions and models are plain reads.
         let ptr = unsafe {
             engine::Pool::Peds
                 .live()
                 .into_iter()
-                .filter(|p| !taken.contains(p) && super::puppet::human_ped(*p) && engine::model_of(*p) as u32 == model && engine::ped_vehicle(*p).is_some() == in_car)
+                .filter(|p| {
+                    !taken.contains(p)
+                        && super::puppet::human_ped(*p)
+                        && engine::model_of(*p) as u32 == model
+                        && engine::ped_vehicle(*p).is_some() == in_car
+                })
                 .map(|p| (engine::position(p).distance(at), p))
                 .min_by(|a, b| a.0.total_cmp(&b.0))
         };
@@ -4417,7 +5937,9 @@ let full = ped_has_health(ped);
         };
         if d > CLAIM_PED_M {
             CLAIM_MISS.1.fetch_add(1, Relaxed);
-            CLAIM_MISS.3.fetch_add((d.min(200.0) * 10.0) as u64, Relaxed);
+            CLAIM_MISS
+                .3
+                .fetch_add((d.min(200.0) * 10.0) as u64, Relaxed);
             return None;
         }
         // c93-53: a ped without the components the copy code asks about stays the title's own.
@@ -4491,7 +6013,9 @@ let full = ped_has_health(ped);
             engine::Pool::Vehicles
                 .live()
                 .into_iter()
-                .filter(|v| !taken.contains(v) && Some(*v) != mine && engine::model_of(*v) as u32 == model)
+                .filter(|v| {
+                    !taken.contains(v) && Some(*v) != mine && engine::model_of(*v) as u32 == model
+                })
                 .map(|v| (engine::position(v).distance(at), v))
                 .filter(|(d, _)| *d <= 4.0)
                 .min_by(|a, b| a.0.total_cmp(&b.0))
@@ -4501,7 +6025,20 @@ let full = ped_has_health(ped);
             return Some(self.handed_cars.swap_remove(i));
         }
         let old = now - Duration::from_secs(60);
-        Some(Car { slot: engine::Pool::Vehicles.slot_of(ptr), settled: Some(old), finished: true, ptr, model, params: None, born: old, awake: true, seated: false, adopted: false, started: true, last_heading: None })
+        Some(Car {
+            slot: engine::Pool::Vehicles.slot_of(ptr),
+            settled: Some(old),
+            finished: true,
+            ptr,
+            model,
+            params: None,
+            born: old,
+            awake: true,
+            seated: false,
+            adopted: false,
+            started: true,
+            last_heading: None,
+        })
     }
 
     /// A118: we follow a different host than before. Its keys are its own: every copy of the old host's goes.
@@ -4515,7 +6052,10 @@ let full = ped_has_health(ped);
             }
             n += 1;
         }
-        for (_, (car, _, _)) in std::mem::take(&mut self.amb_cars).into_iter().chain(std::mem::take(&mut self.amb_parked)) {
+        for (_, (car, _, _)) in std::mem::take(&mut self.amb_cars)
+            .into_iter()
+            .chain(std::mem::take(&mut self.amb_parked))
+        {
             car.remove();
             n += 1;
         }
@@ -4532,7 +6072,8 @@ let full = ped_has_health(ped);
         self.amb_ped_down_sent.clear();
         self.amb_ped_ko.clear();
         self.amb_ped_in.clear();
-        self.veh_status_want.retain(|(id, key), _| *id != 0 || *key == 0);
+        self.veh_status_want
+            .retain(|(id, key), _| *id != 0 || *key == 0);
         self.veh_look_want.retain(|(id, _), _| *id != 0);
         self.veh_preset_want.clear();
         if let Ok(mut q) = AMBIENT_IN.lock() {
@@ -4567,14 +6108,20 @@ let full = ped_has_health(ped);
         }
         self.handed_peds = keep;
         let mut keep = Vec::with_capacity(self.handed_cars.len());
-        let copies: Vec<usize> = self.amb_cars.values().chain(self.amb_parked.values()).map(|(c, _, _)| c.ptr).collect();
+        let copies: Vec<usize> = self
+            .amb_cars
+            .values()
+            .chain(self.amb_parked.values())
+            .map(|(c, _, _)| c.ptr)
+            .collect();
         for mut car in std::mem::take(&mut self.handed_cars) {
             car.params_cleanup();
             if copies.contains(&car.ptr) {
                 // Matched to a parked car the new host reports: it is that copy now, not ours to remove.
                 continue;
             }
-            if car.live() && !suppress && unsafe { engine::position(car.ptr) }.distance(me) <= 250.0 {
+            if car.live() && !suppress && unsafe { engine::position(car.ptr) }.distance(me) <= 250.0
+            {
                 keep.push(car);
                 continue;
             }
@@ -4589,7 +6136,13 @@ let full = ped_has_health(ped);
     /// the host's arrive as copies. Never the player, our bodies or copies.
     fn clear_local_walkers(&mut self, local: usize, max: usize) {
         let me = unsafe { engine::position(local) };
-        let keep: Vec<usize> = self.actors.values().map(|a| a.ptr).chain(self.amb_peds.values().map(|(a, _, _, _)| a.ptr)).chain(self.amb_swap.values().map(|s| s.0)).collect();
+        let keep: Vec<usize> = self
+            .actors
+            .values()
+            .map(|a| a.ptr)
+            .chain(self.amb_peds.values().map(|(a, _, _, _)| a.ptr))
+            .chain(self.amb_swap.values().map(|s| s.0))
+            .collect();
         let mut done = 0;
         for ped in engine::Pool::Peds.live() {
             if done >= max {
@@ -4598,7 +6151,9 @@ let full = ped_has_health(ped);
             if ped == local || keep.contains(&ped) || !super::puppet::human_ped(ped) {
                 continue;
             }
-            if unsafe { engine::ped_vehicle(ped) }.is_some() || unsafe { engine::position(ped) }.distance(me) > 150.0 {
+            if unsafe { engine::ped_vehicle(ped) }.is_some()
+                || unsafe { engine::position(ped) }.distance(me) > 150.0
+            {
                 continue;
             }
             unsafe { engine::delete_ped(ped) };
@@ -4632,7 +6187,11 @@ let full = ped_has_health(ped);
             if unsafe { engine::position(car) }.distance(me) > 150.0 {
                 continue;
             }
-            let inside: Vec<usize> = peds.iter().copied().filter(|p| unsafe { engine::ped_vehicle(*p) } == Some(car)).collect();
+            let inside: Vec<usize> = peds
+                .iter()
+                .copied()
+                .filter(|p| unsafe { engine::ped_vehicle(*p) } == Some(car))
+                .collect();
             if inside.iter().any(|p| *p == local || bodies.contains(p)) {
                 continue;
             }
@@ -4653,7 +6212,12 @@ let full = ped_has_health(ped);
 
     /// A101 receiver: the host's parked cars. For each one, use our own car if the same model stands within
     /// 2.5 m, else make one there; gone 5 s after the host stops sending it (ours: just forgotten).
-    fn ambient_parked_tick(&mut self, active: bool, incoming: Vec<revived_proto::AmbientEntity>, now: Instant) {
+    fn ambient_parked_tick(
+        &mut self,
+        active: bool,
+        incoming: Vec<revived_proto::AmbientEntity>,
+        now: Instant,
+    ) {
         if active {
             let mine = unsafe { engine::ped_vehicle(engine::local_ped()) };
             for e in incoming {
@@ -4679,7 +6243,12 @@ let full = ped_has_health(ped);
                     .values()
                     .map(|c| c.ptr)
                     .chain(self.parked.iter().map(|c| c.ptr))
-                    .chain(self.local_cars.iter().copied().filter(|c| engine::Pool::Vehicles.slot_of(*c).is_some()))
+                    .chain(
+                        self.local_cars
+                            .iter()
+                            .copied()
+                            .filter(|c| engine::Pool::Vehicles.slot_of(*c).is_some()),
+                    )
                     .chain(mine)
                     .any(|c| unsafe { engine::position(c) }.distance(at) < 5.0);
                 if players_car {
@@ -4698,18 +6267,36 @@ let full = ped_has_health(ped);
                 let same = engine::Pool::Vehicles
                     .live()
                     .into_iter()
-                    .filter(|c| !ours.contains(c) && unsafe { engine::model_of(*c) } as u32 == e.model)
+                    .filter(|c| {
+                        !ours.contains(c) && unsafe { engine::model_of(*c) } as u32 == e.model
+                    })
                     .map(|c| (unsafe { engine::position(c) }.distance(at), c))
                     .filter(|(d, _)| *d < 2.5)
                     .min_by(|a, b| a.0.total_cmp(&b.0));
                 if let Some((_, ptr)) = same {
-                    let car = Car { slot: engine::Pool::Vehicles.slot_of(ptr), settled: None, finished: false, ptr, model: e.model, params: None, born: now, awake: true, seated: false, adopted: true, started: false, last_heading: None };
+                    let car = Car {
+                        slot: engine::Pool::Vehicles.slot_of(ptr),
+                        settled: None,
+                        finished: false,
+                        ptr,
+                        model: e.model,
+                        params: None,
+                        born: now,
+                        awake: true,
+                        seated: false,
+                        adopted: true,
+                        started: false,
+                        last_heading: None,
+                    };
                     self.amb_parked.insert(e.key, (car, e, now));
                     self.park_adopted += 1;
                     continue;
                 }
                 // One new car per 250 ms at most, and never inside a player or a body.
-                if self.park_made_last.is_some_and(|t| t.elapsed() < Duration::from_millis(250)) {
+                if self
+                    .park_made_last
+                    .is_some_and(|t| t.elapsed() < Duration::from_millis(250))
+                {
                     continue;
                 }
                 let on_someone = std::iter::once(engine::local_ped())
@@ -4719,11 +6306,29 @@ let full = ped_has_health(ped);
                     continue;
                 }
                 let req_id = 200 + (e.key % 50) as u8;
-                let Some(model_id) = self.models.vehicle(e.model, req_id, at) else { continue };
-                if let Some((ptr, params)) = veh_room().then(|| engine::create_vehicle(model_id, at, quat_heading(e.rot))).flatten() {
+                let Some(model_id) = self.models.vehicle(e.model, req_id, at) else {
+                    continue;
+                };
+                if let Some((ptr, params)) = veh_room()
+                    .then(|| engine::create_vehicle(model_id, at, quat_heading(e.rot)))
+                    .flatten()
+                {
                     let awake = unsafe { engine::add_entity_to_world_and_wake(ptr) };
                     self.models.done(req_id);
-                    let car = Car { slot: engine::Pool::Vehicles.slot_of(ptr), settled: None, finished: false, ptr, model: e.model, params, born: now, awake, seated: false, adopted: false, started: false, last_heading: None };
+                    let car = Car {
+                        slot: engine::Pool::Vehicles.slot_of(ptr),
+                        settled: None,
+                        finished: false,
+                        ptr,
+                        model: e.model,
+                        params,
+                        born: now,
+                        awake,
+                        seated: false,
+                        adopted: false,
+                        started: false,
+                        last_heading: None,
+                    };
                     self.amb_parked.insert(e.key, (car, e, now));
                     self.park_made += 1;
                     self.park_made_last = Some(now);
@@ -4733,7 +6338,10 @@ let full = ped_has_health(ped);
         let stale: Vec<u16> = self
             .amb_parked
             .iter()
-            .filter(|(_, (c, _, seen))| !c.live() || (c.old_enough() && (!active || seen.elapsed() > Duration::from_secs(9))))
+            .filter(|(_, (c, _, seen))| {
+                !c.live()
+                    || (c.old_enough() && (!active || seen.elapsed() > Duration::from_secs(9)))
+            })
             .map(|(k, _)| *k)
             .collect();
         for k in stale {
@@ -4756,14 +6364,28 @@ let full = ped_has_health(ped);
         if !ambient_parked_on() || self.amb_parked.len() < 4 {
             return;
         }
-        if self.park_clear_last.is_some_and(|t| t.elapsed() < Duration::from_millis(400)) {
+        if self
+            .park_clear_last
+            .is_some_and(|t| t.elapsed() < Duration::from_millis(400))
+        {
             return;
         }
         self.park_clear_last = Some(Instant::now());
         let me = unsafe { engine::position(local) };
-        let others: Vec<Vec3> = DESIRED.lock().map(|d| d.iter().map(|p| p.at).collect()).unwrap_or_default();
-        let entries: Vec<(Vec3, u32)> =
-            self.amb_parked.values().map(|(_, e, _)| (Vec3::new(e.pos[0] as f32, e.pos[1] as f32, e.pos[2] as f32), e.model)).collect();
+        let others: Vec<Vec3> = DESIRED
+            .lock()
+            .map(|d| d.iter().map(|p| p.at).collect())
+            .unwrap_or_default();
+        let entries: Vec<(Vec3, u32)> = self
+            .amb_parked
+            .values()
+            .map(|(_, e, _)| {
+                (
+                    Vec3::new(e.pos[0] as f32, e.pos[1] as f32, e.pos[2] as f32),
+                    e.model,
+                )
+            })
+            .collect();
         // Covered: as far as the furthest host entry that is nearer to us than to any other player.
         let cover = entries
             .iter()
@@ -4795,11 +6417,18 @@ let full = ped_has_health(ped);
                 continue;
             }
             let v = unsafe { engine::velocity(car) }.unwrap_or(Vec3::new(0.0, 0.0, 0.0));
-            if v.x * v.x + v.y * v.y + v.z * v.z >= 0.25 || peds.iter().any(|p| unsafe { engine::ped_vehicle(*p) } == Some(car)) {
+            if v.x * v.x + v.y * v.y + v.z * v.z >= 0.25
+                || peds
+                    .iter()
+                    .any(|p| unsafe { engine::ped_vehicle(*p) } == Some(car))
+            {
                 continue;
             }
             let model = unsafe { engine::model_of(car) } as u32;
-            if entries.iter().any(|(p, m)| *m == model && p.distance(at) < 2.5) {
+            if entries
+                .iter()
+                .any(|(p, m)| *m == model && p.distance(at) < 2.5)
+            {
                 continue; // the host has this one: it gets used as the copy
             }
             unsafe { engine::delete_vehicle(car) };
@@ -4813,10 +6442,16 @@ let full = ped_has_health(ped);
     /// host stops sending it. Only while another player hosts (or the echo test runs).
     fn ambient_cars_tick(&mut self, suppress: bool) {
         use revived_proto::AmbientKind;
-        let mut incoming: Vec<revived_proto::AmbientEntity> = AMBIENT_IN.lock().map(|mut q| q.drain(..).collect()).unwrap_or_default();
+        let mut incoming: Vec<revived_proto::AmbientEntity> = AMBIENT_IN
+            .lock()
+            .map(|mut q| q.drain(..).collect())
+            .unwrap_or_default();
         // A114: a vehicle's preset rides in the two quaternion slots a yaw never uses; taken out here so the
         // rest sees a plain yaw quaternion.
-        for e in incoming.iter_mut().filter(|e| e.kind == AmbientKind::Vehicle) {
+        for e in incoming
+            .iter_mut()
+            .filter(|e| e.kind == AmbientKind::Vehicle)
+        {
             let preset = veh_preset_unpack(e);
             if preset != 0 {
                 self.veh_preset_want.insert(e.key, preset);
@@ -4824,11 +6459,18 @@ let full = ped_has_health(ped);
         }
         let active = (suppress || self.test_ambient_echo) && !TEST_AMBIENT_OFF.load(Relaxed);
         if active && ambient_peds_on() {
-            self.amb_ped_in.extend(incoming.iter().filter(|e| e.kind == AmbientKind::Ped).copied());
+            self.amb_ped_in.extend(
+                incoming
+                    .iter()
+                    .filter(|e| e.kind == AmbientKind::Ped)
+                    .copied(),
+            );
         }
         let now = Instant::now();
-        let (parked_in, incoming): (Vec<_>, Vec<_>) =
-            incoming.into_iter().filter(|e| e.kind == AmbientKind::Vehicle).partition(|e| e.flags & AMB_PARKED != 0 && ambient_parked_on());
+        let (parked_in, incoming): (Vec<_>, Vec<_>) = incoming
+            .into_iter()
+            .filter(|e| e.kind == AmbientKind::Vehicle)
+            .partition(|e| e.flags & AMB_PARKED != 0 && ambient_parked_on());
         crumb("parked-tick");
         let parts_off = TEST_AMB_PARTS_OFF.load(Relaxed);
         self.ambient_parked_tick(active && parts_off & 1 == 0, parked_in, now);
@@ -4856,7 +6498,12 @@ let full = ped_has_health(ped);
                     .values()
                     .map(|c| c.ptr)
                     .chain(self.parked.iter().map(|c| c.ptr))
-                    .chain(self.local_cars.iter().copied().filter(|c| engine::Pool::Vehicles.slot_of(*c).is_some()))
+                    .chain(
+                        self.local_cars
+                            .iter()
+                            .copied()
+                            .filter(|c| engine::Pool::Vehicles.slot_of(*c).is_some()),
+                    )
                     .any(|c| unsafe { engine::position(c) }.distance(at) < 5.0);
                 if players_car {
                     continue;
@@ -4875,18 +6522,48 @@ let full = ped_has_health(ped);
                 }
                 // c93-19: 19 copies made and 11 removed in 4 s at a busy road, then the title's main thread
                 // stopped. One new traffic copy per 300 ms at most.
-                if self.amb_made_last.is_some_and(|t| t.elapsed() < Duration::from_millis(300)) {
+                if self
+                    .amb_made_last
+                    .is_some_and(|t| t.elapsed() < Duration::from_millis(300))
+                {
                     continue;
                 }
                 let req_id = 200 + (e.key % 50) as u8;
-                let Some(model_id) = self.models.vehicle(e.model, req_id, at) else { continue };
-                if let Some((ptr, params)) = veh_room().then(|| engine::create_vehicle(model_id, at, quat_heading(e.rot))).flatten() {
+                let Some(model_id) = self.models.vehicle(e.model, req_id, at) else {
+                    continue;
+                };
+                if let Some((ptr, params)) = veh_room()
+                    .then(|| engine::create_vehicle(model_id, at, quat_heading(e.rot)))
+                    .flatten()
+                {
                     let awake = unsafe { engine::add_entity_to_world_and_wake(ptr) };
                     self.models.done(req_id);
-                    let car = Car { slot: engine::Pool::Vehicles.slot_of(ptr), settled: None, finished: false, ptr, model: e.model, params, born: now, awake, seated: false, adopted: false, started: false, last_heading: None };
+                    let car = Car {
+                        slot: engine::Pool::Vehicles.slot_of(ptr),
+                        settled: None,
+                        finished: false,
+                        ptr,
+                        model: e.model,
+                        params,
+                        born: now,
+                        awake,
+                        seated: false,
+                        adopted: false,
+                        started: false,
+                        last_heading: None,
+                    };
                     if amb_mission() {
                         if let Some(n) = self.native(N_SET_ENTITY_AS_MISSION_ENTITY) {
-                            unsafe { cmd::invoke(n, Args::new().handle(Handle(engine::script_handle(ptr))).bool(true).bool(true), 0) };
+                            unsafe {
+                                cmd::invoke(
+                                    n,
+                                    Args::new()
+                                        .handle(Handle(engine::script_handle(ptr)))
+                                        .bool(true)
+                                        .bool(true),
+                                    0,
+                                )
+                            };
                             MISSION_MARKED.fetch_add(1, Relaxed);
                         }
                     }
@@ -4900,7 +6577,13 @@ let full = ped_has_health(ped);
         let stale: Vec<u16> = self
             .amb_cars
             .iter()
-            .filter(|(_, (c, _, seen))| !c.live() || (c.old_enough() && (!active || parts_off & 2 != 0 || seen.elapsed() > Duration::from_millis(3000))))
+            .filter(|(_, (c, _, seen))| {
+                !c.live()
+                    || (c.old_enough()
+                        && (!active
+                            || parts_off & 2 != 0
+                            || seen.elapsed() > Duration::from_millis(3000)))
+            })
             .map(|(k, _)| *k)
             .collect();
         for k in stale {
@@ -4918,7 +6601,11 @@ let full = ped_has_health(ped);
         // one 10 s span and 1-8 m in most others while standing by the road).
         let me_foot = {
             let local = engine::local_ped();
-            let ok = engine::Pool::Peds.slot_of(local).is_some() && unsafe { engine::ped_vehicle(local).is_none() && engine::death_state(local) < g::death_state::DYING };
+            let ok = engine::Pool::Peds.slot_of(local).is_some()
+                && unsafe {
+                    engine::ped_vehicle(local).is_none()
+                        && engine::death_state(local) < g::death_state::DYING
+                };
             ok.then(|| unsafe { engine::position(local) })
         };
         for (car, e, _) in self.amb_cars.values_mut() {
@@ -4971,14 +6658,34 @@ let full = ped_has_health(ped);
                     self.amb_warps += 1;
                     continue;
                 }
-                let (cx, cy) = (((at.x - cur.x) * 2.0).clamp(-6.0, 6.0), ((at.y - cur.y) * 2.0).clamp(-6.0, 6.0));
-                engine::set_velocity(car.ptr, Vec3::new(e.vel[0] + cx, e.vel[1] + cy, e.vel[2] + (at.z - cur.z).clamp(-2.0, 2.0)));
+                let (cx, cy) = (
+                    ((at.x - cur.x) * 2.0).clamp(-6.0, 6.0),
+                    ((at.y - cur.y) * 2.0).clamp(-6.0, 6.0),
+                );
+                engine::set_velocity(
+                    car.ptr,
+                    Vec3::new(
+                        e.vel[0] + cx,
+                        e.vel[1] + cy,
+                        e.vel[2] + (at.z - cur.z).clamp(-2.0, 2.0),
+                    ),
+                );
                 let mut herr = heading - engine::heading(car.ptr);
-                while herr > std::f32::consts::PI { herr -= std::f32::consts::TAU; }
-                while herr < -std::f32::consts::PI { herr += std::f32::consts::TAU; }
+                while herr > std::f32::consts::PI {
+                    herr -= std::f32::consts::TAU;
+                }
+                while herr < -std::f32::consts::PI {
+                    herr += std::f32::consts::TAU;
+                }
                 match n_spin {
                     Some(f) if herr.abs() < 0.6 && !no_spin => {
-                        cmd::invoke(f, Args::new().handle(Handle(engine::script_handle(car.ptr))).vec3(Vec3::new(0.0, 0.0, (herr * 4.0).clamp(-4.0, 4.0))), 0);
+                        cmd::invoke(
+                            f,
+                            Args::new()
+                                .handle(Handle(engine::script_handle(car.ptr)))
+                                .vec3(Vec3::new(0.0, 0.0, (herr * 4.0).clamp(-4.0, 4.0))),
+                            0,
+                        );
                     }
                     _ if no_spin && herr.abs() < 0.3 => {}
                     _ => {
@@ -5000,7 +6707,15 @@ pub fn report() -> String {
         let calls = CALLS.load(Relaxed) as u64;
         if LAST.swap(calls, Relaxed) == calls && calls > 0 {
             let q = QUIET.fetch_add(1, Relaxed) + 1;
-            if q == 2 || q == 4 { format!(" STALL[{q}] {} {}", world_tables_line(), stall::sample(HOME.load(Relaxed) as u32)) } else { format!(" STALL[{q}] {}", world_tables_line()) }
+            if q == 2 || q == 4 {
+                format!(
+                    " STALL[{q}] {} {}",
+                    world_tables_line(),
+                    stall::sample(HOME.load(Relaxed) as u32)
+                )
+            } else {
+                format!(" STALL[{q}] {}", world_tables_line())
+            }
         } else {
             QUIET.store(0, Relaxed);
             format!(" {}", world_tables_line())
@@ -5010,7 +6725,10 @@ pub fn report() -> String {
         return format!("dedicated: busy{stall}");
     };
     let dressed = w.actors.values().filter(|a| a.dressed).count();
-    let (err_max, snaps) = (std::mem::take(&mut w.car_err_max), std::mem::take(&mut w.heading_snaps));
+    let (err_max, snaps) = (
+        std::mem::take(&mut w.car_err_max),
+        std::mem::take(&mut w.heading_snaps),
+    );
     let amb_err = std::mem::take(&mut w.amb_err_max);
     let blips = w.blips.report();
     format!("dedicated: home={} calls={} ticks={} skip_thread={} skip_world={} skip_desired={} bodies={} created={} dressed={} drives={} removed={} tags={} shown={} alerts={} freed={} max_travel={:.2}m deaths={} respawns={} remote_models={} local_model={:#x} weapons_drawn={} weapons_unknown={} shots_sent={} shots_played={} shots_bullet={} aim_faced={} shots_fired_real={} remote_ammo={} car_err_max={:.2}m heading_snaps={} local_weapon={:#x} cars={} cars_made={} cars_adopted={} seated={} unseated={} seat_attempts={} exits={} exits_clean={} parked={} car_warps={} fallback={:?} near=[{}] [{}] own_outfits={} local_outfit={} death_state={:?} life={:#06x} time_kept={} time_blocked={} dead_ticks={} dead_secs={:.1} dead_scale_min={:.2} viewport={:?} deaths_announced={} last_death={:?} hits_sent={} hits_ignored={} hits_taken={} damage_taken={} ambient_reports={} ambient_reported={} ambient=[{}] suppress_ticks={} traffic_cleared={} walkers_cleared={} amb_cars={} amb_peds={} amb_drivers={} drivers=[{}] amb_peds_made={} amb_dressed={} amb_outfits_sent={} amb_outfits=[{}] amb_made={} amb_gone={} amb_warps={} amb_err_max={:.1}m {} {}",
@@ -5026,7 +6744,10 @@ static LOCAL_ID: AtomicU32 = AtomicU32::new(0);
 /// (`client/src/core/entry.rs`, next to `publish`); until then the bar shows only the player count.
 #[allow(dead_code)]
 pub fn set_session(rtt_us: Option<u64>, player_id: Option<u8>) {
-    RTT_MS.store(rtt_us.map_or(u32::MAX, |r| ((r + 500) / 1000).min(9999) as u32), Relaxed);
+    RTT_MS.store(
+        rtt_us.map_or(u32::MAX, |r| ((r + 500) / 1000).min(9999) as u32),
+        Relaxed,
+    );
     LOCAL_ID.store(player_id.map_or(0, u32::from), Relaxed);
 }
 
@@ -5054,9 +6775,25 @@ fn session_bar(peers: &[Peer]) -> [String; 5] {
     let (area_text, mine) = match (area & 0xff, area & 0x100 != 0) {
         (0, _) => (String::new(), false),
         (_, true) => ("Your area".to_string(), true),
-        (id, false) => (peers.iter().find(|p| u32::from(p.id) == id).map_or(format!("#{id}'s area"), |p| format!("{}'s area", p.name)), false),
+        (id, false) => (
+            peers
+                .iter()
+                .find(|p| u32::from(p.id) == id)
+                .map_or(format!("#{id}'s area"), |p| format!("{}'s area", p.name)),
+            false,
+        ),
     };
-    [host, format!("{}/16", peers.len() + 1), if rtt == u32::MAX { String::new() } else { format!("{rtt} ms") }, area_text, if mine { "1".into() } else { "0".into() }]
+    [
+        host,
+        format!("{}/16", peers.len() + 1),
+        if rtt == u32::MAX {
+            String::new()
+        } else {
+            format!("{rtt} ms")
+        },
+        area_text,
+        if mine { "1".into() } else { "0".into() },
+    ]
 }
 
 /// Hide tags (but keep edge markers) further than this, metres.
@@ -5077,7 +6814,13 @@ struct Mark {
 }
 
 impl Mark {
-    const HIDE: Mark = Mark { mode: 0, at: [0.0; 2], angle: 0.0, scale: 1.0, alpha: 1.0 };
+    const HIDE: Mark = Mark {
+        mode: 0,
+        at: [0.0; 2],
+        angle: 0.0,
+        scale: 1.0,
+        alpha: 1.0,
+    };
 }
 
 fn dist_text(d: f32) -> String {
@@ -5095,31 +6838,65 @@ fn dist_text(d: f32) -> String {
 fn mark(p: &Peer) -> Option<Mark> {
     let d = p.dist;
     // Near players full size, far ones down to 60%; fade past 150 m.
-    let scale = if d.is_finite() { (1.1 - d / 200.0).clamp(0.6, 1.0) } else { 1.0 };
-    let alpha = if d.is_finite() { (1.0 - (d - 150.0).max(0.0) / 350.0).clamp(0.55, 1.0) } else { 1.0 };
+    let scale = if d.is_finite() {
+        (1.1 - d / 200.0).clamp(0.6, 1.0)
+    } else {
+        1.0
+    };
+    let alpha = if d.is_finite() {
+        (1.0 - (d - 150.0).max(0.0) / 350.0).clamp(0.55, 1.0)
+    } else {
+        1.0
+    };
     let (lo, hi) = (EDGE_INSET, [1.0 - EDGE_INSET[0], 1.0 - EDGE_INSET[1]]);
     match (p.tag, p.behind_x) {
         (Some([x, y]), _) if (0.0..=1.0).contains(&x) && (0.0..=1.0).contains(&y) => {
             if d.is_finite() && d > MAX_TAG_DIST {
                 return None;
             }
-            Some(Mark { mode: 1, at: [x, y], angle: 0.0, scale, alpha: if p.dead || p.lost { alpha * 0.5 } else { alpha } })
+            Some(Mark {
+                mode: 1,
+                at: [x, y],
+                angle: 0.0,
+                scale,
+                alpha: if p.dead || p.lost { alpha * 0.5 } else { alpha },
+            })
         }
         (Some([x, y]), _) => {
             // In front but off the picture: on the edge along the line from the centre (16:9).
             let (cx, cy) = (x - 0.5, (y - 0.5) * 9.0 / 16.0);
             let t = 0.5 / (x - 0.5).abs().max((y - 0.5).abs()).max(1e-6);
-            let at = [(0.5 + (x - 0.5) * t).clamp(lo[0], hi[0]), (0.5 + (y - 0.5) * t).clamp(lo[1], hi[1])];
-            Some(Mark { mode: 2, at, angle: cy.atan2(cx).to_degrees(), scale: 0.85, alpha: 1.0 })
+            let at = [
+                (0.5 + (x - 0.5) * t).clamp(lo[0], hi[0]),
+                (0.5 + (y - 0.5) * t).clamp(lo[1], hi[1]),
+            ];
+            Some(Mark {
+                mode: 2,
+                at,
+                angle: cy.atan2(cx).to_degrees(),
+                scale: 0.85,
+                alpha: 1.0,
+            })
         }
-        (None, Some(bx)) => {
-            Some(Mark { mode: 2, at: [bx.clamp(lo[0], hi[0]), hi[1]], angle: 90.0, scale: 0.85, alpha: 1.0 })
-        }
+        (None, Some(bx)) => Some(Mark {
+            mode: 2,
+            at: [bx.clamp(lo[0], hi[0]), hi[1]],
+            angle: 90.0,
+            scale: 0.85,
+            alpha: 1.0,
+        }),
         (None, None) => None,
     }
 }
 
-fn tag_args<'a>(id: u8, name: &'a str, dist: &'a str, mk: &Mark, extent: [f32; 2], depth: f32) -> [Arg<'a>; 11] {
+fn tag_args<'a>(
+    id: u8,
+    name: &'a str,
+    dist: &'a str,
+    mk: &Mark,
+    extent: [f32; 2],
+    depth: f32,
+) -> [Arg<'a>; 11] {
     [
         Arg::Int(id as i32),
         Arg::Str(name),
@@ -5147,11 +6924,18 @@ fn pill_size(name: &str, dist: &str, scale: f32) -> [f32; 2] {
 /// Stacks overlapping tags: the nearest player keeps its place, others move up just enough to
 /// clear the ones already placed. Edge markers are spread the same way along their edge.
 fn declutter(marks: &mut [(u8, Mark)], peers: &[Peer]) {
-    let info = |id: u8| peers.iter().find(|p| p.id == id).map(|p| (p.dist, p.name.as_str()));
+    let info = |id: u8| {
+        peers
+            .iter()
+            .find(|p| p.id == id)
+            .map(|p| (p.dist, p.name.as_str()))
+    };
     let mut order: Vec<usize> = (0..marks.len()).collect();
     order.sort_by(|a, b| {
-        let da = info(marks[*a].0).map_or(f32::MAX, |i| if i.0.is_finite() { i.0 } else { f32::MAX });
-        let db = info(marks[*b].0).map_or(f32::MAX, |i| if i.0.is_finite() { i.0 } else { f32::MAX });
+        let da =
+            info(marks[*a].0).map_or(f32::MAX, |i| if i.0.is_finite() { i.0 } else { f32::MAX });
+        let db =
+            info(marks[*b].0).map_or(f32::MAX, |i| if i.0.is_finite() { i.0 } else { f32::MAX });
         da.total_cmp(&db)
     });
     let mut placed: Vec<(i32, [f32; 2], [f32; 2])> = Vec::new();
@@ -5184,9 +6968,9 @@ fn declutter(marks: &mut [(u8, Mark)], peers: &[Peer]) {
 unsafe fn set_health(ped: usize, health: f32) {
     // The flag is read as a whole 32-bit register (`mov ebx, r8d`): passed as u32 so its upper bits are zero
     // (c93-37: it arrived as 0x501).
-    let f = core::mem::transmute::<usize, extern "C" fn(usize, f32, u32)>(viper_rt::link::game_addr(
-        g::PED_SET_HEALTH.rva,
-    ));
+    let f = core::mem::transmute::<usize, extern "C" fn(usize, f32, u32)>(
+        viper_rt::link::game_addr(g::PED_SET_HEALTH.rva),
+    );
     f(ped, health, 1);
 }
 
@@ -5236,13 +7020,19 @@ impl Models {
     /// any vehicle model already in memory.
     fn vehicle(&mut self, low: u32, id: u8, at: Vec3) -> Option<u32> {
         let vehs = self.vehicles.get_or_insert_with(|| {
-            engine::vehicle_models().into_iter().map(|m| (m.hash as u32, m.hash)).collect()
+            engine::vehicle_models()
+                .into_iter()
+                .map(|m| (m.hash as u32, m.hash))
+                .collect()
         });
         if let Some(info) = vehs.get(&low).and_then(|h| engine::lookup_model(*h)) {
             if engine::model_loaded(info.id) {
                 return Some(info.id);
             }
-            let asked = self.pending.entry(id).or_insert_with(|| (engine::request_model(info.id), Instant::now()));
+            let asked = self
+                .pending
+                .entry(id)
+                .or_insert_with(|| (engine::request_model(info.id), Instant::now()));
             if asked.1.elapsed() < Duration::from_secs(10) {
                 return None;
             }
@@ -5266,7 +7056,9 @@ impl Models {
             .find(|m| m.hash == hash)
             .and_then(|m| engine::text(m.name_label))
             .unwrap_or_else(|| format!("{hash:#x}"));
-        engine::lookup_model(hash).map(|i| i.id).filter(|id| engine::model_loaded(*id))
+        engine::lookup_model(hash)
+            .map(|i| i.id)
+            .filter(|id| engine::model_loaded(*id))
     }
     /// The full hash once its model is in memory; asks for it (once) otherwise.
     fn ready(&mut self, hash: u64, id: u8) -> Option<u64> {
@@ -5274,7 +7066,9 @@ impl Models {
         if engine::model_loaded(info.id) {
             return Some(hash);
         }
-        self.pending.entry(id).or_insert_with(|| (engine::request_model(info.id), Instant::now()));
+        self.pending
+            .entry(id)
+            .or_insert_with(|| (engine::request_model(info.id), Instant::now()));
         None
     }
     /// Starts (once) the wait clock for player `id` without a model request.
@@ -5282,7 +7076,9 @@ impl Models {
         self.pending.entry(id).or_insert((0, Instant::now()));
     }
     fn waited(&self, id: u8) -> Duration {
-        self.pending.get(&id).map_or(Duration::ZERO, |(_, t)| t.elapsed())
+        self.pending
+            .get(&id)
+            .map_or(Duration::ZERO, |(_, t)| t.elapsed())
     }
     /// The body exists: its ped keeps the model; drop our request.
     fn done(&mut self, id: u8) {
@@ -5328,7 +7124,9 @@ impl Car {
     /// (`KEEP_MS`): at a busy road copies came and went within 1.5-3 s and the title's main thread stopped,
     /// even with the copies standing still. Cars we did not make are never deleted by us, so they pass.
     fn old_enough(&self) -> bool {
-        self.adopted || (self.settled_for(2000) && self.born.elapsed() >= Duration::from_millis(g::vehicle_params::KEEP_MS + 2000))
+        self.adopted
+            || (self.settled_for(2000)
+                && self.born.elapsed() >= Duration::from_millis(g::vehicle_params::KEEP_MS + 2000))
     }
     /// c93-33: at the busy-road freeze the title's main thread waits for the world entity manager's async
     /// work while worker jobs wait for the manager's lock. The manager keeps a pointer to a new vehicle's
@@ -5341,11 +7139,15 @@ impl Car {
         }
         if self.settled.is_none() && self.live() {
             // SAFETY: a live vehicle; the check is the one the title's update scheduler uses.
-            let phys = unsafe { super::mem::read::<usize>(self.ptr + g::entity::PHYSICS_INST) != 0 };
+            let phys =
+                unsafe { super::mem::read::<usize>(self.ptr + g::entity::PHYSICS_INST) != 0 };
             if phys && !self.finished && self.born.elapsed() >= Duration::from_millis(150) {
                 // The world entity manager has processed the registration (physics attached): now the
                 // step the title's own spawner runs next, which takes the vehicle off the pending set.
-                let params = self.params.as_deref().map(|p| p as *const engine::VehicleParams as usize);
+                let params = self
+                    .params
+                    .as_deref()
+                    .map(|p| p as *const engine::VehicleParams as usize);
                 unsafe { veh_finish(self.ptr, params) };
                 self.finished = true;
             }
@@ -5359,12 +7161,17 @@ impl Car {
         self.settled.is_some()
     }
     fn settled_for(&self, ms: u64) -> bool {
-        self.adopted || self.settled.is_some_and(|t| t.elapsed() >= Duration::from_millis(ms))
+        self.adopted
+            || self
+                .settled
+                .is_some_and(|t| t.elapsed() >= Duration::from_millis(ms))
     }
     /// The create params must outlive the world's use of them: freed only 3 s after the manager is done.
     fn params_cleanup(&mut self) {
         self.settle();
-        if self.settled_for(3000) && self.born.elapsed() >= Duration::from_millis(g::vehicle_params::KEEP_MS + 500) {
+        if self.settled_for(3000)
+            && self.born.elapsed() >= Duration::from_millis(g::vehicle_params::KEEP_MS + 500)
+        {
             if let Some(p) = self.params.take() {
                 p.cleanup();
             }
@@ -5374,7 +7181,9 @@ impl Car {
         if self.live() && !self.adopted {
             if self.old_enough() {
                 unsafe { release_and_delete(self.ptr) };
-            } else if let (Some(slot), Ok(mut g)) = (engine::Pool::Vehicles.slot_of(self.ptr), CAR_GRAVE.lock()) {
+            } else if let (Some(slot), Ok(mut g)) =
+                (engine::Pool::Vehicles.slot_of(self.ptr), CAR_GRAVE.lock())
+            {
                 // Too young to delete safely: the tick deletes it once it is old enough (if that slot still
                 // holds this very car: c93-22 went down at load with pointer-only bookkeeping).
                 g.push((self.ptr, slot, self.born, self.settled));
@@ -5382,12 +7191,18 @@ impl Car {
                 // own car at load took the game down): 300 m straight up, it is gone before it lands.
                 unsafe {
                     let at = engine::position(self.ptr);
-                    engine::set_entity_position(self.ptr, Vec3::new(at.x, at.y, at.z + 300.0), true);
+                    engine::set_entity_position(
+                        self.ptr,
+                        Vec3::new(at.x, at.y, at.z + 300.0),
+                        true,
+                    );
                 }
             }
         }
         // Params freed only once the world is done with them.
-        if self.settled_for(3000) && self.born.elapsed() >= Duration::from_millis(g::vehicle_params::KEEP_MS + 500) {
+        if self.settled_for(3000)
+            && self.born.elapsed() >= Duration::from_millis(g::vehicle_params::KEEP_MS + 500)
+        {
             if let Some(p) = self.params.take() {
                 p.cleanup();
             }
@@ -5424,11 +7239,24 @@ unsafe fn read_outfit(ped: usize) -> Option<Vec<[u32; 2]>> {
     if h & 0xffff == 0xffff {
         return None;
     }
-    let ok = cmd::call(&g::OUTFIT_CAPTURE_PED, Args::new().handle(Handle(engine::script_handle(ped))).u32(h), 1).bool();
+    let ok = cmd::call(
+        &g::OUTFIT_CAPTURE_PED,
+        Args::new()
+            .handle(Handle(engine::script_handle(ped)))
+            .u32(h),
+        1,
+    )
+    .bool();
     let items = if ok { engine::outfit_items(h) } else { None };
-    let (scale, refs) = if ok { outfit_refs(h) } else { (0.0, Vec::new()) };
+    let (scale, refs) = if ok {
+        outfit_refs(h)
+    } else {
+        (0.0, Vec::new())
+    };
     cmd::call(&g::OUTFIT_RELEASE, Args::new().u32(h), 0);
-    items.filter(|i| !i.is_empty() || !refs.is_empty()).map(|i| outfit_pack(i, scale, &refs))
+    items
+        .filter(|i| !i.is_empty() || !refs.is_empty())
+        .map(|i| outfit_pack(i, scale, &refs))
 }
 
 /// A115: the pair that starts the extra part of an outfit list on the wire ("RVO1", then the number of asset
@@ -5437,7 +7265,11 @@ pub(super) const OUTFIT_EXT: u32 = 0x5256_4F31;
 /// A115: the list as it goes out: the items, then the outfit's asset references (at most 6) and its float.
 /// Without references the list is the items alone, as before 0.0.64. A build that does not know the extra
 /// part offers its pairs to the add-item command, which finds no such items and refuses them.
-pub(super) fn outfit_pack(mut items: Vec<[u32; 2]>, scale: f32, refs: &[[u32; 3]]) -> Vec<[u32; 2]> {
+pub(super) fn outfit_pack(
+    mut items: Vec<[u32; 2]>,
+    scale: f32,
+    refs: &[[u32; 3]],
+) -> Vec<[u32; 2]> {
     let refs = &refs[..refs.len().min(6)];
     if refs.is_empty() {
         items.truncate(revived_proto::MAX_OUTFIT);
@@ -5458,7 +7290,15 @@ pub(super) fn outfit_unpack(list: &[[u32; 2]]) -> (&[[u32; 2]], f32, Vec<[u32; 3
         let n = *n as usize;
         if *m == OUTFIT_EXT && (1..=6).contains(&n) && i + 2 + (3 * n).div_ceil(2) == list.len() {
             let words: Vec<u32> = list[i + 2..].iter().flatten().copied().collect();
-            return (&list[..i], f32::from_bits(list[i + 1][0]), words.chunks(3).take(n).map(|c| [c[0], c[1], c[2]]).collect());
+            return (
+                &list[..i],
+                f32::from_bits(list[i + 1][0]),
+                words
+                    .chunks(3)
+                    .take(n)
+                    .map(|c| [c[0], c[1], c[2]])
+                    .collect(),
+            );
         }
     }
     (list, 0.0, Vec::new())
@@ -5471,9 +7311,12 @@ pub(super) fn outfit_unpack(list: &[[u32; 2]]) -> (&[[u32; 2]], f32, Vec<[u32; 3
 /// body under their accessories (the tester's screenshot of 2026-12-08, a bare NPC on the client).
 pub(super) unsafe fn outfit_refs(h: u32) -> (f32, Vec<[u32; 3]>) {
     let lock = viper_rt::link::game_addr(g::OUTFIT_LOCK);
-    let enter: extern "C" fn(usize) = core::mem::transmute(viper_rt::link::game_addr(g::LOCK_ENTER.rva));
-    let leave: extern "C" fn(usize) = core::mem::transmute(viper_rt::link::game_addr(g::LOCK_LEAVE.rva));
-    let lookup: extern "C" fn(u32) -> usize = core::mem::transmute(viper_rt::link::game_addr(g::OUTFIT_LOOKUP.rva));
+    let enter: extern "C" fn(usize) =
+        core::mem::transmute(viper_rt::link::game_addr(g::LOCK_ENTER.rva));
+    let leave: extern "C" fn(usize) =
+        core::mem::transmute(viper_rt::link::game_addr(g::LOCK_LEAVE.rva));
+    let lookup: extern "C" fn(u32) -> usize =
+        core::mem::transmute(viper_rt::link::game_addr(g::OUTFIT_LOOKUP.rva));
     enter(lock);
     let e = lookup(h);
     let mut out = (0.0, Vec::new());
@@ -5481,7 +7324,15 @@ pub(super) unsafe fn outfit_refs(h: u32) -> (f32, Vec<[u32; 3]>) {
         let n = super::mem::read::<u32>(e + 0x6C).min(6) as usize;
         let p = super::mem::read::<usize>(e + 0x70);
         if n != 0 && super::mem::ptr_ok(p) {
-            out.1 = (0..n).map(|i| [super::mem::read::<u32>(p + 12 * i), super::mem::read::<u32>(p + 12 * i + 4), super::mem::read::<u32>(p + 12 * i + 8)]).collect();
+            out.1 = (0..n)
+                .map(|i| {
+                    [
+                        super::mem::read::<u32>(p + 12 * i),
+                        super::mem::read::<u32>(p + 12 * i + 4),
+                        super::mem::read::<u32>(p + 12 * i + 8),
+                    ]
+                })
+                .collect();
         }
         out.0 = super::mem::read::<f32>(e + 0x5C);
     }
@@ -5498,13 +7349,18 @@ unsafe fn outfit_set_refs(h: u32, scale: f32, refs: &[[u32; 3]]) -> bool {
     // c93-56: game 2 went down in a title worker (image+0x50B42E7, read of 0) ten seconds after it began
     // dressing copies this way (their assets were not streamed first), so it is off unless
     // REVIVED_OUTFIT_REFS=1, or for a reference whose asset is loaded (`body_ref_mode` 3).
-    if !(*ENV.get_or_init(|| std::env::var("REVIVED_OUTFIT_REFS").is_ok_and(|v| v == "1")) || FORCE_REFS.load(Relaxed)) {
+    if !(*ENV.get_or_init(|| std::env::var("REVIVED_OUTFIT_REFS").is_ok_and(|v| v == "1"))
+        || FORCE_REFS.load(Relaxed))
+    {
         return false;
     }
     let ok = *OK.get_or_init(|| {
         let (mut a, mut b, mut c, mut d) = ([0u8; 17], [0u8; 8], [0u8; 3], [0u8; 5]);
         super::mem::read_into(viper_rt::link::game_addr(0x01AD_90AB), &mut a)
-            && a == [0x4a, 0x8d, 0x04, 0xbd, 0x00, 0x00, 0x00, 0x00, 0x48, 0x8d, 0x14, 0x40, 0xe8, 0x84, 0x30, 0x2c, 0x03]
+            && a == [
+                0x4a, 0x8d, 0x04, 0xbd, 0x00, 0x00, 0x00, 0x00, 0x48, 0x8d, 0x14, 0x40, 0xe8, 0x84,
+                0x30, 0x2c, 0x03,
+            ]
             && super::mem::read_into(viper_rt::link::game_addr(0x01AD_90E9), &mut b)
             && b == [0x4c, 0x89, 0x76, 0x70, 0x44, 0x89, 0x7e, 0x68]
             && super::mem::read_into(viper_rt::link::game_addr(0x01AD_90FA), &mut c)
@@ -5515,17 +7371,24 @@ unsafe fn outfit_set_refs(h: u32, scale: f32, refs: &[[u32; 3]]) -> bool {
     if !ok || refs.is_empty() || refs.len() > 6 {
         return false;
     }
-    let alloc: extern "C" fn(u32, usize) -> usize = core::mem::transmute(viper_rt::link::game_addr(0x04D9_C140));
+    let alloc: extern "C" fn(u32, usize) -> usize =
+        core::mem::transmute(viper_rt::link::game_addr(0x04D9_C140));
     let free: extern "C" fn(usize) = core::mem::transmute(viper_rt::link::game_addr(0x04D9_C130));
     let lock = viper_rt::link::game_addr(g::OUTFIT_LOCK);
-    let enter: extern "C" fn(usize) = core::mem::transmute(viper_rt::link::game_addr(g::LOCK_ENTER.rva));
-    let leave: extern "C" fn(usize) = core::mem::transmute(viper_rt::link::game_addr(g::LOCK_LEAVE.rva));
-    let lookup: extern "C" fn(u32) -> usize = core::mem::transmute(viper_rt::link::game_addr(g::OUTFIT_LOOKUP.rva));
+    let enter: extern "C" fn(usize) =
+        core::mem::transmute(viper_rt::link::game_addr(g::LOCK_ENTER.rva));
+    let leave: extern "C" fn(usize) =
+        core::mem::transmute(viper_rt::link::game_addr(g::LOCK_LEAVE.rva));
+    let lookup: extern "C" fn(u32) -> usize =
+        core::mem::transmute(viper_rt::link::game_addr(g::OUTFIT_LOOKUP.rva));
     enter(lock);
     let e = lookup(h);
     let mut done = false;
     // As the capture: only an outfit that is in use (+0x7B) and not requested yet (+0x7C).
-    if super::mem::ptr_ok(e) && super::mem::read::<u8>(e + 0x7B) == 1 && super::mem::read::<u8>(e + 0x7C) == 0 {
+    if super::mem::ptr_ok(e)
+        && super::mem::read::<u8>(e + 0x7B) == 1
+        && super::mem::read::<u8>(e + 0x7C) == 0
+    {
         let new = alloc(4, refs.len() * 12);
         if super::mem::ptr_ok(new) {
             for (i, r) in refs.iter().enumerate() {
@@ -5555,7 +7418,13 @@ unsafe fn outfit_set_refs(h: u32, scale: f32, refs: &[[u32; 3]]) -> bool {
 /// of 18 (396 of 550 items) — the item outfit replaces what the asset put on.
 pub(super) fn outfit_preset_mode() -> u8 {
     static M: OnceLock<u8> = OnceLock::new();
-    *M.get_or_init(|| std::env::var("REVIVED_OUTFIT_PRESET").ok().and_then(|v| v.trim().parse().ok()).filter(|m| *m <= 3).unwrap_or(3))
+    *M.get_or_init(|| {
+        std::env::var("REVIVED_OUTFIT_PRESET")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .filter(|m| *m <= 3)
+            .unwrap_or(3)
+    })
 }
 /// A115: starts streaming the outfit asset behind a 12-byte reference, the way the title's script outfit
 /// request does for its own reference (fn 0x27993D0 at 0x2799457: `OutfitRef_Stream(out, ref, owner, 16 zero
@@ -5565,14 +7434,22 @@ unsafe fn preset_stream(r: [u32; 3]) -> bool {
     let f: extern "C" fn(*mut u32, *const u32, u8, *const u64, *const u64, *const u64) -> usize =
         core::mem::transmute(viper_rt::link::game_addr(g::OUTFIT_REF_STREAM.rva));
     let (mut out, z16, done, failed) = ([0u32; 3], [0u64; 2], [0u64; 4], [0u64; 4]);
-    f(out.as_mut_ptr(), r.as_ptr(), g::outfit::OWNER_SCRIPT as u8, z16.as_ptr(), done.as_ptr(), failed.as_ptr());
+    f(
+        out.as_mut_ptr(),
+        r.as_ptr(),
+        g::outfit::OWNER_SCRIPT as u8,
+        z16.as_ptr(),
+        done.as_ptr(),
+        failed.as_ptr(),
+    );
     out == r
 }
 /// A115: an outfit asset reference for a ped model, picked by the title's own builder for a new ped
 /// (`Ped_BuildDefaultOutfitRef(out12, model hash, 0)` -> fn 0x75F310: one of the model's presets). None if
 /// the title gave its "no outfit" value (not a ped model, no presets).
 unsafe fn preset_default(model: u64) -> Option<[u32; 3]> {
-    let f: extern "C" fn(*mut u32, u64, usize) -> usize = core::mem::transmute(viper_rt::link::game_addr(g::PED_DEFAULT_OUTFIT_REF.rva));
+    let f: extern "C" fn(*mut u32, u64, usize) -> usize =
+        core::mem::transmute(viper_rt::link::game_addr(g::PED_DEFAULT_OUTFIT_REF.rva));
     let mut out = [0u32; 3];
     f(out.as_mut_ptr(), model, 0);
     // As every reference read from a ped so far: top byte ff, kind 4 in the low nibble (ff070404, ff030404).
@@ -5588,7 +7465,8 @@ pub(super) static OUTFIT_REFS_SET: AtomicU64 = AtomicU64::new(0);
 /// property maps (+0x18 and +0x30: sorted flag, pointer at +8, u16 count at +0x10; 24-byte records of
 /// key, capacity, count, pointer to u32 values).
 pub(super) unsafe fn outfit_dump(h: u32) -> String {
-    let lookup: extern "C" fn(u32) -> usize = core::mem::transmute(viper_rt::link::game_addr(g::OUTFIT_LOOKUP.rva));
+    let lookup: extern "C" fn(u32) -> usize =
+        core::mem::transmute(viper_rt::link::game_addr(g::OUTFIT_LOOKUP.rva));
     let (scale, refs) = outfit_refs(h);
     let items = engine::outfit_items(h).map_or(0, |i| i.len());
     let e = lookup(h);
@@ -5596,24 +7474,48 @@ pub(super) unsafe fn outfit_dump(h: u32) -> String {
         if !super::mem::ptr_ok(e) {
             return String::new();
         }
-        let (p, n) = (super::mem::read::<usize>(e + at + 8), super::mem::read::<u16>(e + at + 0x10).min(12) as usize);
+        let (p, n) = (
+            super::mem::read::<usize>(e + at + 8),
+            super::mem::read::<u16>(e + at + 0x10).min(12) as usize,
+        );
         if !super::mem::ptr_ok(p) {
             return format!("n={n}");
         }
         (0..n)
             .map(|i| {
                 let r = p + 24 * i;
-                let (key, cnt, vp) = (super::mem::read::<u32>(r), super::mem::read::<u32>(r + 0xC).min(6) as usize, super::mem::read::<usize>(r + 0x10));
-                let vals: Vec<String> = if super::mem::ptr_ok(vp) { (0..cnt).map(|j| format!("{:x}", super::mem::read::<u32>(vp + 4 * j))).collect() } else { Vec::new() };
-                format!("{key:08x}x{}:{}", super::mem::read::<u32>(r + 0xC), vals.join("/"))
+                let (key, cnt, vp) = (
+                    super::mem::read::<u32>(r),
+                    super::mem::read::<u32>(r + 0xC).min(6) as usize,
+                    super::mem::read::<usize>(r + 0x10),
+                );
+                let vals: Vec<String> = if super::mem::ptr_ok(vp) {
+                    (0..cnt)
+                        .map(|j| format!("{:x}", super::mem::read::<u32>(vp + 4 * j)))
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                format!(
+                    "{key:08x}x{}:{}",
+                    super::mem::read::<u32>(r + 0xC),
+                    vals.join("/")
+                )
             })
             .collect::<Vec<_>>()
             .join(" ")
     };
-    let head = if super::mem::ptr_ok(e) { format!("{:08x}", super::mem::read::<u32>(e + 0x10)) } else { "-".into() };
+    let head = if super::mem::ptr_ok(e) {
+        format!("{:08x}", super::mem::read::<u32>(e + 0x10))
+    } else {
+        "-".into()
+    };
     format!(
         "items={items} head={head} scale={scale:.3} refs=[{}] mapA=[{}] mapB=[{}]",
-        refs.iter().map(|r| format!("{:08x}.{:08x}.{:08x}", r[0], r[1], r[2])).collect::<Vec<_>>().join(" "),
+        refs.iter()
+            .map(|r| format!("{:08x}.{:08x}.{:08x}", r[0], r[1], r[2]))
+            .collect::<Vec<_>>()
+            .join(" "),
         map(0x18),
         map(0x30)
     )
@@ -5664,24 +7566,41 @@ const UNARMED: u32 = 0xA271_9263;
 /// Rounds `ped` has for `weapon` (None: no such item). The command takes the item's 16-byte key by pointer.
 unsafe fn ammo_of(ped: usize, weapon: u32) -> Option<i32> {
     let inv = engine::inventory(ped);
-    let item = if inv == 0 { 0 } else { engine::find_item(inv, weapon) };
+    let item = if inv == 0 {
+        0
+    } else {
+        engine::find_item(inv, weapon)
+    };
     if item == 0 {
         return None;
     }
     let k0 = engine::rd::<u64>(item + viper_rt::layout::game::inventory::ITEM_KEY);
     let k1 = engine::rd::<u64>(item + viper_rt::layout::game::inventory::ITEM_KEY + 8);
     let key = [(k0 >> 32) as u32, k0 as u32, (k1 >> 32) as u32, k1 as u32];
-    Some(cmd::call(&g::GET_AMMO_IN_PED_WEAPON, Args::new().handle(Handle(engine::script_handle(ped))).ptr(key.as_ptr()), 1).i32())
+    Some(
+        cmd::call(
+            &g::GET_AMMO_IN_PED_WEAPON,
+            Args::new()
+                .handle(Handle(engine::script_handle(ped)))
+                .ptr(key.as_ptr()),
+            1,
+        )
+        .i32(),
+    )
 }
 
 /// A98: the two equip-slot hashes (the HUD's held value is `a ^ b` when they differ).
 pub(super) unsafe fn equip_slots(ped: usize) -> Option<(u32, u32)> {
-    let mgr = core::mem::transmute::<usize, extern "C" fn(u32) -> usize>(viper_rt::link::game_addr(g::PED_WEAPON_MGR_COMPONENT.rva));
+    let mgr = core::mem::transmute::<usize, extern "C" fn(u32) -> usize>(
+        viper_rt::link::game_addr(g::PED_WEAPON_MGR_COMPONENT.rva),
+    );
     let wm = mgr(engine::entity_id(ped));
     if wm == 0 {
         return None;
     }
-    let get = core::mem::transmute::<usize, extern "C" fn(usize, u32) -> u32>(viper_rt::link::game_addr(g::EQUIP_SLOTS_GET_WEAPON_HASH.rva));
+    let get = core::mem::transmute::<usize, extern "C" fn(usize, u32) -> u32>(
+        viper_rt::link::game_addr(g::EQUIP_SLOTS_GET_WEAPON_HASH.rva),
+    );
     let slots = wm + g::WEAPON_MGR_EQUIP_SLOTS;
     Some((get(slots, 0), get(slots, 1)))
 }
@@ -5690,7 +7609,9 @@ pub(super) unsafe fn equip_slots(ped: usize) -> Option<(u32, u32)> {
 /// this ped has. Falls back to the HUD value (the old behaviour) when none is.
 pub(super) unsafe fn held_item(ped: usize) -> u32 {
     let hud = engine::held_weapon(ped);
-    let Some((a, b)) = equip_slots(ped) else { return hud };
+    let Some((a, b)) = equip_slots(ped) else {
+        return hud;
+    };
     if hud == 0 || hud == UNARMED {
         return hud;
     }
@@ -5713,10 +7634,18 @@ pub(super) unsafe fn held_item(ped: usize) -> u32 {
     let code = viper_rt::link::game_addr(0x00C1_7404);
     // The slot getter's inner call (verified: `call +0x17` at 0xC17404 -> 0xC17420 returns the slot object).
     if super::mem::read::<u8>(code) == 0xE8 && super::mem::read::<i32>(code + 1) == 0x17 {
-        let mgr = core::mem::transmute::<usize, extern "C" fn(u32) -> usize>(viper_rt::link::game_addr(g::PED_WEAPON_MGR_COMPONENT.rva));
+        let mgr = core::mem::transmute::<usize, extern "C" fn(u32) -> usize>(
+            viper_rt::link::game_addr(g::PED_WEAPON_MGR_COMPONENT.rva),
+        );
         let wm = mgr(engine::entity_id(ped));
-        let slot_obj = core::mem::transmute::<usize, extern "C" fn(usize, u32) -> usize>(viper_rt::link::game_addr(0x00C1_7420));
-        let obj = if wm == 0 { 0 } else { slot_obj(wm + g::WEAPON_MGR_EQUIP_SLOTS, 0) };
+        let slot_obj = core::mem::transmute::<usize, extern "C" fn(usize, u32) -> usize>(
+            viper_rt::link::game_addr(0x00C1_7420),
+        );
+        let obj = if wm == 0 {
+            0
+        } else {
+            slot_obj(wm + g::WEAPON_MGR_EQUIP_SLOTS, 0)
+        };
         let inv = engine::inventory(ped);
         let mut note = String::new();
         if super::mem::ptr_ok(obj) && inv != 0 {
@@ -5727,7 +7656,12 @@ pub(super) unsafe fn held_item(ped: usize) -> u32 {
                 }
                 for off in (0..0x120usize).step_by(4) {
                     let v = super::mem::read::<u32>(base + off);
-                    if v != 0 && v != hud && v != UNARMED && engine::weapon_exists(v) && engine::find_item(inv, v) != 0 {
+                    if v != 0
+                        && v != hud
+                        && v != UNARMED
+                        && engine::weapon_exists(v)
+                        && engine::find_item(inv, v) != 0
+                    {
                         found = v;
                         note = format!("{hud:08x}->{v:08x}@{name}+{off:#x}");
                         break 'scan;
@@ -5737,14 +7671,25 @@ pub(super) unsafe fn held_item(ped: usize) -> u32 {
         }
         if let Ok(mut l) = INFO_NOTE.lock() {
             if l.len() < 400 {
-                l.push_str(&format!(" {}", if note.is_empty() { format!("{hud:08x}->none") } else { note }));
+                l.push_str(&format!(
+                    " {}",
+                    if note.is_empty() {
+                        format!("{hud:08x}->none")
+                    } else {
+                        note
+                    }
+                ));
             }
         }
     }
     if let Ok(mut m) = SEEN.lock() {
         m.insert(hud, found);
     }
-    if found == 0 { hud } else { found }
+    if found == 0 {
+        hud
+    } else {
+        found
+    }
 }
 
 /// A98: weapon-info hash (what the HUD/equip slot reads) -> inventory item hash, for every weapon item.
@@ -5754,7 +7699,9 @@ fn item_of_info(info_hash: u32) -> Option<u32> {
         let mut m = std::collections::HashMap::new();
         // SAFETY: records the game's own lookup returned; read through the checked reader.
         unsafe {
-            let find = core::mem::transmute::<usize, extern "C" fn(u32) -> usize>(viper_rt::link::game_addr(g::WEAPON_INFO_FIND.rva));
+            let find = core::mem::transmute::<usize, extern "C" fn(u32) -> usize>(
+                viper_rt::link::game_addr(g::WEAPON_INFO_FIND.rva),
+            );
             for e in engine::weapon_items() {
                 let info = find(e.hash);
                 if !super::mem::ptr_ok(info) {
@@ -5824,7 +7771,14 @@ unsafe fn release_and_delete(veh: usize) {
     let f = N_RELEASE.load(Relaxed) as usize;
     if amb_mission() && f != 0 {
         // delete_vehicle refuses script-owned cars: give it back to the population first.
-        cmd::invoke(f, Args::new().handle(Handle(engine::script_handle(veh))).bool(false).bool(false), 0);
+        cmd::invoke(
+            f,
+            Args::new()
+                .handle(Handle(engine::script_handle(veh)))
+                .bool(false)
+                .bool(false),
+            0,
+        );
         engine::delete_vehicle(veh);
     }
 }
@@ -5874,12 +7828,17 @@ pub(super) unsafe fn world_pending(ent: usize) -> bool {
 pub(super) fn world_tables() -> Option<[(u32, u32, u32); 3]> {
     // SAFETY: plain reads of a game global and of fields inside the manager it points at.
     unsafe {
-        let mgr = super::mem::read::<usize>(viper_rt::link::game_addr(g::WORLD_ENTITY_MANAGER as _));
+        let mgr =
+            super::mem::read::<usize>(viper_rt::link::game_addr(g::WORLD_ENTITY_MANAGER as _));
         if !super::mem::ptr_ok(mgr) {
             return None;
         }
         let t = |table: usize, lock: usize| {
-            (super::mem::read::<u32>(mgr + table + 4), super::mem::read::<u32>(mgr + table), super::mem::read::<u32>(mgr + lock))
+            (
+                super::mem::read::<u32>(mgr + table + 4),
+                super::mem::read::<u32>(mgr + table),
+                super::mem::read::<u32>(mgr + lock),
+            )
         };
         Some([t(0x2F60, 0x3428), t(0x30F8, 0x3440), t(0x3290, 0x3458)])
     }
@@ -5897,7 +7856,9 @@ pub(super) fn world_tables_line() -> String {
 /// Room to create one more vehicle without running the title's pending set towards its end (see
 /// `world_tables`): never past 60 of 100, whatever else goes wrong.
 pub(super) fn veh_room() -> bool {
-    let Some([_, p, v]) = world_tables() else { return true };
+    let Some([_, p, v]) = world_tables() else {
+        return true;
+    };
     VEH_PENDING_MAX.fetch_max(v.0 as u64, Relaxed);
     let ok = v.0 < 60 && p.0 < 60 && v.1 == 100;
     if !ok {
@@ -5923,10 +7884,20 @@ pub(super) unsafe fn veh_pending_drop(veh: usize) -> bool {
         // Prologue + `mov eax, [rcx+0x3458]`, and the tail `add rdi, 0x3290; mov rdx, rdi; call 0x300210`.
         let (mut a, mut b) = ([0u8; 22], [0u8; 15]);
         super::mem::read_into(at, &mut a)
-            && a == [0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x28, 0x8B, 0x81, 0x58, 0x34, 0x00, 0x00]
+            && a == [
+                0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83,
+                0xEC, 0x28, 0x8B, 0x81, 0x58, 0x34, 0x00, 0x00,
+            ]
             && super::mem::read_into(at + 0xEF, &mut b)
-            && b[..11] == [0x48, 0x81, 0xC7, 0x90, 0x32, 0x00, 0x00, 0x48, 0x89, 0xFA, 0xE8]
-            && (0x03F3_0D40i64 + 0xEF + 15 + i32::from_le_bytes([b[11], b[12], b[13], b[14]]) as i64) == 0x0030_0210
+            && b[..11]
+                == [
+                    0x48, 0x81, 0xC7, 0x90, 0x32, 0x00, 0x00, 0x48, 0x89, 0xFA, 0xE8,
+                ]
+            && (0x03F3_0D40i64
+                + 0xEF
+                + 15
+                + i32::from_le_bytes([b[11], b[12], b[13], b[14]]) as i64)
+                == 0x0030_0210
     });
     if !ok || FINISH_MODE.load(Relaxed) == 0 {
         return false;
@@ -5948,7 +7919,9 @@ pub(super) unsafe fn veh_finish(veh: usize, params: Option<usize>) {
     if let (2, Some(p)) = (FINISH_MODE.load(Relaxed), params) {
         let s: viper_rt::layout::Site = g::VEHICLE_POST_CREATE;
         if s.is_known() && world_pending(veh) {
-            core::mem::transmute::<usize, extern "C" fn(usize, usize)>(viper_rt::link::game_addr(s.rva as _))(veh, p);
+            core::mem::transmute::<usize, extern "C" fn(usize, usize)>(viper_rt::link::game_addr(
+                s.rva as _,
+            ))(veh, p);
             VEH_FINISHED.fetch_add(1, Relaxed);
         }
     }
@@ -5984,11 +7957,18 @@ pub(super) fn ped_act(e: &revived_proto::AmbientEntity) -> PedAct {
         return PedAct::default();
     }
     let (lo, w) = (e.rot[0] as u32, e.rot[1] as u32);
-    PedAct { scenario: lo | (w >> 16) << 24, mbr: (w & 0xff) as f32 / 50.0, flags: (w >> 8) as u8 }
+    PedAct {
+        scenario: lo | (w >> 16) << 24,
+        mbr: (w & 0xff) as f32 / 50.0,
+        flags: (w >> 8) as u8,
+    }
 }
 pub(super) fn ped_act_pack(a: PedAct) -> (f32, f32) {
     let m = (a.mbr.clamp(0.0, 5.0) * 50.0).round() as u32;
-    ((a.scenario & 0x00FF_FFFF) as f32, (m | (a.flags as u32) << 8 | (a.scenario >> 24) << 16) as f32)
+    (
+        (a.scenario & 0x00FF_FFFF) as f32,
+        (m | (a.flags as u32) << 8 | (a.scenario >> 24) << 16) as f32,
+    )
 }
 /// A walking speed (m/s) as the move blend ratio that gives about that speed (see c93-37's pedscan).
 pub(super) fn mbr_for_speed(v: f32) -> f32 {
@@ -6014,7 +7994,14 @@ pub(super) unsafe fn kill_npc(ped: usize, n_force: Option<usize>) -> bool {
     if engine::death_state(ped) == g::death_state::DOWNED {
         match n_force {
             Some(n) if ped_has_tasks(ped) => {
-                cmd::invoke(n, Args::new().handle(Handle(engine::script_handle(ped))).handle(Handle::NONE).u32(0), 0);
+                cmd::invoke(
+                    n,
+                    Args::new()
+                        .handle(Handle(engine::script_handle(ped)))
+                        .handle(Handle::NONE)
+                        .u32(0),
+                    0,
+                );
                 NPC_FORCED_DEATHS.fetch_add(1, Relaxed);
             }
             _ => return false,
@@ -6032,10 +8019,27 @@ pub(super) static DOWNED_SHOTS: AtomicU64 = AtomicU64::new(0);
 /// six from the same side all missed one NPC behind a counter): above, then the four sides.
 pub(super) unsafe fn deadly_bullet(f: usize, ped: usize, owner: Handle, attempt: u32) {
     let c = engine::position(ped);
-    let (dx, dy, dz) = [(0.0, 0.05, 1.1), (0.5, 0.0, 0.35), (-0.5, 0.0, 0.35), (0.0, 0.5, 0.35), (0.0, -0.5, 0.35)][(attempt % 5) as usize];
+    let (dx, dy, dz) = [
+        (0.0, 0.05, 1.1),
+        (0.5, 0.0, 0.35),
+        (-0.5, 0.0, 0.35),
+        (0.0, 0.5, 0.35),
+        (0.0, -0.5, 0.35),
+    ][(attempt % 5) as usize];
     cmd::invoke(
         f,
-        Args::new().vec3(Vec3::new(c.x + dx, c.y + dy, c.z + dz)).vec3(Vec3::new(c.x, c.y, c.z + 0.25)).i32(1000).bool(true).u32(0x7f02_43fe).handle(owner).bool(true).f32(-1.0).bool(false).handle(owner).handle(Handle::NONE),
+        Args::new()
+            .vec3(Vec3::new(c.x + dx, c.y + dy, c.z + dz))
+            .vec3(Vec3::new(c.x, c.y, c.z + 0.25))
+            .i32(1000)
+            .bool(true)
+            .u32(0x7f02_43fe)
+            .handle(owner)
+            .bool(true)
+            .f32(-1.0)
+            .bool(false)
+            .handle(owner)
+            .handle(Handle::NONE),
         0,
     );
 }
@@ -6049,9 +8053,13 @@ pub(super) unsafe fn ped_has_health(ped: usize) -> bool {
     let at = viper_rt::link::game_addr(0x0504_9640);
     let ok = *OK.get_or_init(|| {
         let mut a = [0u8; 12];
-        super::mem::read_into(at, &mut a) && a == [0xB8, 0x11, 0x05, 0x00, 0x00, 0x48, 0x8D, 0x15, 0x64, 0x5D, 0xB7, 0x05]
+        super::mem::read_into(at, &mut a)
+            && a == [
+                0xB8, 0x11, 0x05, 0x00, 0x00, 0x48, 0x8D, 0x15, 0x64, 0x5D, 0xB7, 0x05,
+            ]
     });
-    ok && core::mem::transmute::<usize, extern "C" fn(u32) -> usize>(at)(engine::entity_id(ped)) != 0
+    ok && core::mem::transmute::<usize, extern "C" fn(u32) -> usize>(at)(engine::entity_id(ped))
+        != 0
 }
 /// A115: a ped's clothing component (component 7 of ped entities, the title's lookup fn 0x50A16E0) as the
 /// title's outfit capture (fn 0x1AD8E10) reads it: the number of body entries at +0x154, the body kind the
@@ -6062,19 +8070,25 @@ pub(super) unsafe fn ped_cloth(ped: usize) -> Option<(u32, u8, u32)> {
     let at = viper_rt::link::game_addr(0x050A_16E0);
     let ok = *OK.get_or_init(|| {
         let mut a = [0u8; 14];
-        super::mem::read_into(at, &mut a) && a == [0x89, 0xC8, 0x25, 0x00, 0x00, 0x3E, 0x00, 0x3D, 0x00, 0x00, 0x06, 0x00, 0x75, 0x34]
+        super::mem::read_into(at, &mut a)
+            && a == [
+                0x89, 0xC8, 0x25, 0x00, 0x00, 0x3E, 0x00, 0x3D, 0x00, 0x00, 0x06, 0x00, 0x75, 0x34,
+            ]
     });
     if !ok {
         return None;
     }
-    let comp = core::mem::transmute::<usize, extern "C" fn(u32) -> usize>(at)(engine::entity_id(ped));
+    let comp =
+        core::mem::transmute::<usize, extern "C" fn(u32) -> usize>(at)(engine::entity_id(ped));
     if !super::mem::ptr_ok(comp) {
         return None;
     }
     let bodies = super::mem::read::<u32>(comp + 0x154);
     let list = super::mem::read::<usize>(comp + 0x158);
     let kind = if bodies != 0 && super::mem::ptr_ok(list) {
-        Some(super::mem::read::<usize>(list)).filter(|p| super::mem::ptr_ok(*p)).map_or(0xff, |p| super::mem::read::<u8>(p + 0x184))
+        Some(super::mem::read::<usize>(list))
+            .filter(|p| super::mem::ptr_ok(*p))
+            .map_or(0xff, |p| super::mem::read::<u8>(p + 0x184))
     } else {
         2
     };
@@ -6093,16 +8107,33 @@ pub(super) unsafe fn ped_has_writhe(ped: usize) -> bool {
 /// 0x4EF6280, read by the title's task-giving helper (fn 0x1A5F680, the first unchecked at 0x1A5F984); [3] fn
 /// 0x4E59150, read unchecked by CLEAR_PED_TASKS_IMMEDIATELY's worker (fn 0x44CB70 at 0x44CBD8).
 /// [4] fn 0x4F03110: read unchecked by HAS_ENTITY_BEEN_DAMAGED_BY_ENTITY's worker (fn 0x20844C0 at 0x20846A0).
-const PED_COMPS: [(u32, u8); 5] = [(0x04FA_1860, 0x3A), (0x04E3_71C0, 0x34), (0x04EF_6280, 0x3A), (0x04E5_9150, 0x3A), (0x04F0_3110, 0x23)];
+const PED_COMPS: [(u32, u8); 5] = [
+    (0x04FA_1860, 0x3A),
+    (0x04E3_71C0, 0x34),
+    (0x04EF_6280, 0x3A),
+    (0x04E5_9150, 0x3A),
+    (0x04F0_3110, 0x23),
+];
 pub(super) unsafe fn ped_comp(i: usize, ped: usize) -> bool {
-    static OK: [OnceLock<bool>; 5] = [OnceLock::new(), OnceLock::new(), OnceLock::new(), OnceLock::new(), OnceLock::new()];
+    static OK: [OnceLock<bool>; 5] = [
+        OnceLock::new(),
+        OnceLock::new(),
+        OnceLock::new(),
+        OnceLock::new(),
+        OnceLock::new(),
+    ];
     let (rva, jne) = PED_COMPS[i];
     let at = viper_rt::link::game_addr(rva);
     let ok = *OK[i].get_or_init(|| {
         let mut a = [0u8; 14];
-        super::mem::read_into(at, &mut a) && a == [0x89, 0xC8, 0x25, 0x00, 0x00, 0x3E, 0x00, 0x3D, 0x00, 0x00, 0x06, 0x00, 0x75, jne]
+        super::mem::read_into(at, &mut a)
+            && a == [
+                0x89, 0xC8, 0x25, 0x00, 0x00, 0x3E, 0x00, 0x3D, 0x00, 0x00, 0x06, 0x00, 0x75, jne,
+            ]
     });
-    ok && super::mem::ptr_ok(core::mem::transmute::<usize, extern "C" fn(u32) -> usize>(at)(engine::entity_id(ped)))
+    ok && super::mem::ptr_ok(core::mem::transmute::<usize, extern "C" fn(u32) -> usize>(
+        at,
+    )(engine::entity_id(ped)))
 }
 /// A118: whether one of this game's own peds can be driven as a copy: it has every component the queries and
 /// tasks used on copies read (c93-53).
@@ -6125,7 +8156,8 @@ pub(super) static ACT_SCENARIOS: AtomicU64 = AtomicU64::new(0);
 pub(super) static PED_WARPS: AtomicU64 = AtomicU64::new(0);
 pub(super) static PED_UNSEATED: AtomicU64 = AtomicU64::new(0);
 /// Per copy (host key): warps, and the last one's error, height difference and the host ped's speed.
-pub(super) static PED_WARP_LOG: Mutex<BTreeMap<u16, (u32, f32, f32, f32)>> = Mutex::new(BTreeMap::new());
+pub(super) static PED_WARP_LOG: Mutex<BTreeMap<u16, (u32, f32, f32, f32)>> =
+    Mutex::new(BTreeMap::new());
 pub(super) static CAR_REST_TICKS: AtomicU64 = AtomicU64::new(0);
 pub(super) static JOLTS: AtomicU64 = AtomicU64::new(0);
 pub(super) static NPC_SCARED: AtomicU64 = AtomicU64::new(0);
@@ -6173,28 +8205,42 @@ pub(super) struct NpcCombat {
 unsafe fn outfit_allow(items: &[[u32; 2]]) {
     static OK: OnceLock<bool> = OnceLock::new();
     static SEEN: Mutex<BTreeSet<[u32; 2]>> = Mutex::new(BTreeSet::new());
-    let (find_at, add_at) = (viper_rt::link::game_addr(0x03E4_9960), viper_rt::link::game_addr(0x0277_6A40));
+    let (find_at, add_at) = (
+        viper_rt::link::game_addr(0x03E4_9960),
+        viper_rt::link::game_addr(0x0277_6A40),
+    );
     let ok = *OK.get_or_init(|| {
         let (mut a, mut b) = ([0u8; 17], [0u8; 11]);
         std::env::var("REVIVED_OUTFIT_ALLOW").map_or(true, |v| v != "0")
             && super::mem::read_into(find_at, &mut a)
-            && a == [0x56, 0x57, 0x53, 0x48, 0x83, 0xec, 0x20, 0x89, 0xd6, 0x89, 0xca, 0x44, 0x89, 0xc3, 0x44, 0x89, 0xc1]
+            && a == [
+                0x56, 0x57, 0x53, 0x48, 0x83, 0xec, 0x20, 0x89, 0xd6, 0x89, 0xca, 0x44, 0x89, 0xc3,
+                0x44, 0x89, 0xc1,
+            ]
             && super::mem::read_into(add_at, &mut b)
-            && b == [0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xec, 0x20]
+            && b == [
+                0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xec, 0x20,
+            ]
     });
     if !ok {
         return;
     }
     let Ok(mut seen) = SEEN.lock() else { return };
-    let new: Vec<[u32; 2]> = items.iter().copied().filter(|i| !seen.contains(i)).collect();
+    let new: Vec<[u32; 2]> = items
+        .iter()
+        .copied()
+        .filter(|i| !seen.contains(i))
+        .collect();
     if new.is_empty() {
         return;
     }
     let find: extern "C" fn(u32, u32, u32) -> usize = core::mem::transmute(find_at);
     let add: extern "C" fn(u64) = core::mem::transmute(add_at);
     let lock = viper_rt::link::game_addr(g::OUTFIT_LOCK);
-    let enter: extern "C" fn(usize) = core::mem::transmute(viper_rt::link::game_addr(g::LOCK_ENTER.rva));
-    let leave: extern "C" fn(usize) = core::mem::transmute(viper_rt::link::game_addr(g::LOCK_LEAVE.rva));
+    let enter: extern "C" fn(usize) =
+        core::mem::transmute(viper_rt::link::game_addr(g::LOCK_ENTER.rva));
+    let leave: extern "C" fn(usize) =
+        core::mem::transmute(viper_rt::link::game_addr(g::LOCK_LEAVE.rva));
     enter(lock);
     for [hash, variant] in new {
         let e = find(hash, variant, 0);
@@ -6212,7 +8258,9 @@ unsafe fn outfit_allow(items: &[[u32; 2]]) {
 }
 /// A115: a short fingerprint of an outfit's item list.
 pub(super) fn outfit_fold(items: &[[u32; 2]]) -> u32 {
-    items.iter().fold(items.len() as u32, |a, [h, v]| a.rotate_left(5) ^ h ^ v.rotate_left(13))
+    items.iter().fold(items.len() as u32, |a, [h, v]| {
+        a.rotate_left(5) ^ h ^ v.rotate_left(13)
+    })
 }
 /// A115: outfits the host sent again because the ped's clothes changed, and copies dressed anew for one.
 pub(super) static OUTFITS_RESENT: AtomicU64 = AtomicU64::new(0);
@@ -6243,11 +8291,18 @@ fn body_refs_on() -> bool {
 pub(super) fn body_ref_mode() -> u8 {
     static ENV: OnceLock<u8> = OnceLock::new();
     match BODY_REF_TEST.load(Relaxed) {
-        0xff => *ENV.get_or_init(|| std::env::var("REVIVED_BODY_REFS").ok().and_then(|v| v.trim().parse().ok()).filter(|m| *m <= 3).unwrap_or(2)),
+        0xff => *ENV.get_or_init(|| {
+            std::env::var("REVIVED_BODY_REFS")
+                .ok()
+                .and_then(|v| v.trim().parse().ok())
+                .filter(|m| *m <= 3)
+                .unwrap_or(2)
+        }),
         m => m,
     }
 }
-pub(super) static BODY_REF_TEST: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0xff);
+pub(super) static BODY_REF_TEST: std::sync::atomic::AtomicU8 =
+    std::sync::atomic::AtomicU8::new(0xff);
 /// Test: a reference added to every player's list as if they carried the bag.
 pub(super) static BODY_REF_INJECT: Mutex<Option<[u32; 3]>> = Mutex::new(None);
 /// Outfit assets streamed and loaded here (mode 3 writes only those into an outfit).
@@ -6264,7 +8319,11 @@ fn body_ref_note(s: String) {
 }
 /// A player's outfit list as the body is dressed from it (with the test's injected reference).
 pub(super) fn body_list(id: u8) -> Option<Vec<[u32; 2]>> {
-    let items = super::REMOTE_OUTFITS.lock().ok().and_then(|m| m.get(&id).cloned()).filter(|i| !i.is_empty())?;
+    let items = super::REMOTE_OUTFITS
+        .lock()
+        .ok()
+        .and_then(|m| m.get(&id).cloned())
+        .filter(|i| !i.is_empty())?;
     match BODY_REF_INJECT.lock().ok().and_then(|g| *g) {
         Some(r) => {
             let (pairs, scale, mut refs) = outfit_unpack(&items);
@@ -6288,26 +8347,40 @@ pub(super) static OUTFIT_ITEMS_BOUND: AtomicU64 = AtomicU64::new(0);
 unsafe fn outfit_fill(h: u32, items: &[[u32; 2]]) -> bool {
     static OK: OnceLock<bool> = OnceLock::new();
     static ON: OnceLock<bool> = OnceLock::new();
-    let (grow_at, free_at) = (viper_rt::link::game_addr(0x01D8_E276), viper_rt::link::game_addr(0x01D8_E2B6));
+    let (grow_at, free_at) = (
+        viper_rt::link::game_addr(0x01D8_E276),
+        viper_rt::link::game_addr(0x01D8_E2B6),
+    );
     let ok = *OK.get_or_init(|| {
         let (mut a, mut b) = ([0u8; 27], [0u8; 5]);
         super::mem::read_into(grow_at, &mut a)
-            && a == [0x8b, 0x47, 0x4c, 0x8d, 0x68, 0x01, 0x39, 0x6f, 0x48, 0x73, 0x49, 0x89, 0xea, 0xb9, 0x04, 0x00, 0x00, 0x00, 0x48, 0xc1, 0xe2, 0x03, 0xe8, 0xaf, 0xde, 0x00, 0x03]
+            && a == [
+                0x8b, 0x47, 0x4c, 0x8d, 0x68, 0x01, 0x39, 0x6f, 0x48, 0x73, 0x49, 0x89, 0xea, 0xb9,
+                0x04, 0x00, 0x00, 0x00, 0x48, 0xc1, 0xe2, 0x03, 0xe8, 0xaf, 0xde, 0x00, 0x03,
+            ]
             && super::mem::read_into(free_at, &mut b)
             && b == [0xe8, 0x75, 0xde, 0x00, 0x03]
     });
     // Off unless REVIVED_OUTFIT_FILL=1: c93-49 showed the same result as the add-item command (a copy keeps
     // about half of its original's items either way: the model's own items do not take), so the direct write
     // buys nothing yet.
-    if !ok || items.is_empty() || items.len() > 255 || !*ON.get_or_init(|| std::env::var("REVIVED_OUTFIT_FILL").is_ok_and(|v| v == "1")) {
+    if !ok
+        || items.is_empty()
+        || items.len() > 255
+        || !*ON.get_or_init(|| std::env::var("REVIVED_OUTFIT_FILL").is_ok_and(|v| v == "1"))
+    {
         return false;
     }
-    let alloc: extern "C" fn(u32, usize) -> usize = core::mem::transmute(viper_rt::link::game_addr(0x04D9_C140));
+    let alloc: extern "C" fn(u32, usize) -> usize =
+        core::mem::transmute(viper_rt::link::game_addr(0x04D9_C140));
     let free: extern "C" fn(usize) = core::mem::transmute(viper_rt::link::game_addr(0x04D9_C130));
     let lock = viper_rt::link::game_addr(g::OUTFIT_LOCK);
-    let enter: extern "C" fn(usize) = core::mem::transmute(viper_rt::link::game_addr(g::LOCK_ENTER.rva));
-    let leave: extern "C" fn(usize) = core::mem::transmute(viper_rt::link::game_addr(g::LOCK_LEAVE.rva));
-    let lookup: extern "C" fn(u32) -> usize = core::mem::transmute(viper_rt::link::game_addr(g::OUTFIT_LOOKUP.rva));
+    let enter: extern "C" fn(usize) =
+        core::mem::transmute(viper_rt::link::game_addr(g::LOCK_ENTER.rva));
+    let leave: extern "C" fn(usize) =
+        core::mem::transmute(viper_rt::link::game_addr(g::LOCK_LEAVE.rva));
+    let lookup: extern "C" fn(u32) -> usize =
+        core::mem::transmute(viper_rt::link::game_addr(g::OUTFIT_LOOKUP.rva));
     enter(lock);
     let e = lookup(h);
     let mut done = false;
@@ -6375,7 +8448,12 @@ pub(super) static LAW_SENT: AtomicU64 = AtomicU64::new(0);
 /// `REVIVED_NPC_BULLET_DAMAGE` (default 8, 0 = harmless).
 fn npc_bullet_damage() -> i32 {
     static D: OnceLock<i32> = OnceLock::new();
-    *D.get_or_init(|| std::env::var("REVIVED_NPC_BULLET_DAMAGE").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(8))
+    *D.get_or_init(|| {
+        std::env::var("REVIVED_NPC_BULLET_DAMAGE")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(8)
+    })
 }
 /// A118 (NativeDB 1794606036): TASK_WANDER_STANDARD(ped, float heading, int flags), fn 0x44CA780;
 /// TASK_VEHICLE_DRIVE_WANDER(ped, vehicle, float speed, uint driving style, bool), fn 0x44C9430.
@@ -6390,7 +8468,13 @@ pub(super) static HANDBACKS: AtomicU64 = AtomicU64::new(0);
 pub(super) static PEDS_CLAIMED: AtomicU64 = AtomicU64::new(0);
 /// A118: per component (tasks, then `PED_COMPS` in order), tries where the nearest ped lacked it; and peds
 /// that had every component once they were made a mission entity.
-pub(super) static CLAIM_LACKS: [AtomicU64; 5] = [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)];
+pub(super) static CLAIM_LACKS: [AtomicU64; 5] = [
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+];
 pub(super) static CLAIM_MADE_FIT: AtomicU64 = AtomicU64::new(0);
 /// A118: own simplified peds replaced on their spot by the dressed copy made for them, and pairs that ended
 /// without that.
@@ -6400,7 +8484,12 @@ pub(super) static PEDS_SWAP_LOST: AtomicU64 = AtomicU64::new(0);
 const CLAIM_PED_M: f32 = 8.0;
 /// A118: tries that matched no ped: none of that model left, the nearest one too far (and the sum of those
 /// distances in decimetres), the nearest one without the components a copy needs.
-pub(super) static CLAIM_MISS: (AtomicU64, AtomicU64, AtomicU64, AtomicU64) = (AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0));
+pub(super) static CLAIM_MISS: (AtomicU64, AtomicU64, AtomicU64, AtomicU64) = (
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+);
 pub(super) static CARS_CLAIMED: AtomicU64 = AtomicU64::new(0);
 pub(super) static HANDED_REMOVED: AtomicU64 = AtomicU64::new(0);
 pub(super) static HANDOVER_NOTE: Mutex<String> = Mutex::new(String::new());
@@ -6518,7 +8607,11 @@ impl VehNatives {
             // GET_VEHICLE_ENGINE_HEALTH fn 0x1733D60 return 1.0 minus the damage attribute; the setters fn
             // 0x4A9EE20 / 0x4A9D900 store 1.0 minus the value). 0.0.61 took them for 0..1000: every car read
             // 0 and every copy was set to health 0 (the tester saw all cars smashed on the client).
-            if v.is_finite() { (v.clamp(0.0, 1.0) * 250.0).round() as u8 } else { 250 }
+            if v.is_finite() {
+                (v.clamp(0.0, 1.0) * 250.0).round() as u8
+            } else {
+                250
+            }
         };
         b[4] = hp(self.body);
         b[5] = hp(self.engine);
@@ -6547,24 +8640,48 @@ impl VehNatives {
             return;
         }
         if want[4].abs_diff(have[4]) >= 8 {
-            cmd::invoke(self.set_body, Args::new().handle(h).f32(want[4] as f32 / 250.0), 0);
+            cmd::invoke(
+                self.set_body,
+                Args::new().handle(h).f32(want[4] as f32 / 250.0),
+                0,
+            );
         }
         if want[5].abs_diff(have[5]) >= 8 {
-            cmd::invoke(self.set_engine, Args::new().handle(h).f32(want[5] as f32 / 250.0), 0);
+            cmd::invoke(
+                self.set_engine,
+                Args::new().handle(h).f32(want[5] as f32 / 250.0),
+                0,
+            );
         }
         for i in 0..6 {
             let bit = 1u8 << i;
             if want[1] & bit != 0 && have[1] & bit == 0 {
-                cmd::invoke(self.set_broken, Args::new().handle(h).i32(i as i32).bool(true), 0);
+                cmd::invoke(
+                    self.set_broken,
+                    Args::new().handle(h).i32(i as i32).bool(true),
+                    0,
+                );
             } else if (want[0] ^ have[0]) & bit != 0 && want[1] & bit == 0 {
                 if want[0] & bit != 0 {
-                    cmd::invoke(self.set_open, Args::new().handle(h).i32(i as i32).bool(false).bool(false), 0);
+                    cmd::invoke(
+                        self.set_open,
+                        Args::new().handle(h).i32(i as i32).bool(false).bool(false),
+                        0,
+                    );
                 } else {
-                    cmd::invoke(self.set_shut, Args::new().handle(h).i32(i as i32).bool(false), 0);
+                    cmd::invoke(
+                        self.set_shut,
+                        Args::new().handle(h).i32(i as i32).bool(false),
+                        0,
+                    );
                 }
             }
             if want[2] & bit != 0 && have[2] & bit == 0 {
-                cmd::invoke(self.set_tyre, Args::new().handle(h).i32(i as i32).bool(false).f32(1000.0), 0);
+                cmd::invoke(
+                    self.set_tyre,
+                    Args::new().handle(h).i32(i as i32).bool(false).f32(1000.0),
+                    0,
+                );
             }
             if want[3] & bit != 0 && have[3] & bit == 0 {
                 cmd::invoke(self.window_remove, Args::new().handle(h).i32(i as i32), 0);
@@ -6579,12 +8696,16 @@ unsafe fn veh_look_comp(veh: usize) -> Option<usize> {
     let at = viper_rt::link::game_addr(0x04E6_8150);
     let ok = *OK.get_or_init(|| {
         let mut a = [0u8; 14];
-        super::mem::read_into(at, &mut a) && a == [0x89, 0xC8, 0x25, 0x00, 0x00, 0x3E, 0x00, 0x3D, 0x00, 0x00, 0x04, 0x00, 0x75, 0x3A]
+        super::mem::read_into(at, &mut a)
+            && a == [
+                0x89, 0xC8, 0x25, 0x00, 0x00, 0x3E, 0x00, 0x3D, 0x00, 0x00, 0x04, 0x00, 0x75, 0x3A,
+            ]
     });
     if !ok || engine::Pool::Vehicles.slot_of(veh).is_none() {
         return None;
     }
-    let comp = core::mem::transmute::<usize, extern "C" fn(u32) -> usize>(at)(engine::entity_id(veh));
+    let comp =
+        core::mem::transmute::<usize, extern "C" fn(u32) -> usize>(at)(engine::entity_id(veh));
     super::mem::ptr_ok(comp).then_some(comp)
 }
 
@@ -6601,14 +8722,20 @@ pub(crate) fn veh_preset(veh: usize) -> u32 {
 pub(super) fn veh_items(veh: usize) -> Vec<u32> {
     // SAFETY: as `veh_preset`; every pointer is checked before it is read.
     unsafe {
-        let Some(c) = veh_look_comp(veh) else { return Vec::new() };
+        let Some(c) = veh_look_comp(veh) else {
+            return Vec::new();
+        };
         let n = super::mem::read::<u32>(c + 0x304).min(revived_proto::MAX_LOOK as u32) as usize;
         let list = super::mem::read::<usize>(c + 0x308);
         if n == 0 || !super::mem::ptr_ok(list) {
             return Vec::new();
         }
         let mut v: Vec<u32> = (0..n)
-            .filter_map(|i| Some(super::mem::read::<usize>(list + 8 * i)).filter(|p| super::mem::ptr_ok(*p)).map(|p| super::mem::read::<u32>(p + 0x20)))
+            .filter_map(|i| {
+                Some(super::mem::read::<usize>(list + 8 * i))
+                    .filter(|p| super::mem::ptr_ok(*p))
+                    .map(|p| super::mem::read::<u32>(p + 0x20))
+            })
             .collect();
         v.sort_unstable();
         v
@@ -6617,7 +8744,9 @@ pub(super) fn veh_items(veh: usize) -> Vec<u32> {
 
 /// A114: one number for a list of item hashes (sorted), to tell two lists apart.
 pub(super) fn look_fold(items: &[u32]) -> u32 {
-    items.iter().fold(items.len() as u32, |a, h| a.rotate_left(5) ^ h)
+    items
+        .iter()
+        .fold(items.len() as u32, |a, h| a.rotate_left(5) ^ h)
 }
 /// A114: the title's "add item to vehicle" and "remove item from vehicle" natives, by item hash (workers fn
 /// 0x3D1E490 and fn 0x3D1E200, the two calls its own preset code makes for each part).
@@ -6635,7 +8764,11 @@ fn veh_preset_pack(q: [f32; 4], preset: u32) -> [f32; 4] {
 /// A114: takes the preset out of a vehicle entity and leaves a plain yaw quaternion. 0 = none sent.
 fn veh_preset_unpack(e: &mut revived_proto::AmbientEntity) -> u32 {
     let ok = |v: f32| v.is_finite() && (0.0..=65535.0).contains(&v) && v.fract() == 0.0;
-    let preset = if ok(e.rot[0]) && ok(e.rot[1]) { e.rot[0] as u32 | (e.rot[1] as u32) << 16 } else { 0 };
+    let preset = if ok(e.rot[0]) && ok(e.rot[1]) {
+        e.rot[0] as u32 | (e.rot[1] as u32) << 16
+    } else {
+        0
+    };
     e.rot[0] = 0.0;
     e.rot[1] = 0.0;
     preset
@@ -6654,21 +8787,34 @@ impl World {
         if !*ON.get_or_init(|| std::env::var("REVIVED_VEH_PRESET").map_or(true, |v| v != "0")) {
             return;
         }
-        if self.veh_preset_at.is_some_and(|t| t.elapsed() < Duration::from_millis(500)) {
+        if self
+            .veh_preset_at
+            .is_some_and(|t| t.elapsed() < Duration::from_millis(500))
+        {
             return;
         }
         self.veh_preset_at = Some(Instant::now());
-        let Some(n) = self.native(N_APPLY_VEHICLE_PRESET_BY_HASH) else { return };
-        self.veh_preset_want.retain(|k, _| self.amb_cars.contains_key(k) || self.amb_parked.contains_key(k));
-        self.car_preset_want.retain(|id, _| self.cars.contains_key(id));
-        self.veh_preset_tried.retain(|c, _| engine::Pool::Vehicles.slot_of(*c).is_some());
+        let Some(n) = self.native(N_APPLY_VEHICLE_PRESET_BY_HASH) else {
+            return;
+        };
+        self.veh_preset_want
+            .retain(|k, _| self.amb_cars.contains_key(k) || self.amb_parked.contains_key(k));
+        self.car_preset_want
+            .retain(|id, _| self.cars.contains_key(id));
+        self.veh_preset_tried
+            .retain(|c, _| engine::Pool::Vehicles.slot_of(*c).is_some());
         let todo: Vec<(usize, u32)> = self
             .amb_cars
             .iter()
             .chain(self.amb_parked.iter())
             .filter(|(_, (c, _, _))| c.live() && c.settled_for(1500))
             .filter_map(|(k, (c, _, _))| self.veh_preset_want.get(k).map(|p| (c.ptr, *p)))
-            .chain(self.cars.iter().filter(|(_, c)| c.live() && c.settled_for(1500)).filter_map(|(id, c)| self.car_preset_want.get(id).map(|p| (c.ptr, *p))))
+            .chain(
+                self.cars
+                    .iter()
+                    .filter(|(_, c)| c.live() && c.settled_for(1500))
+                    .filter_map(|(id, c)| self.car_preset_want.get(id).map(|p| (c.ptr, *p))),
+            )
             // A copy whose part list has arrived is dressed from that list alone (a preset is a named list).
             .filter(|(car, _)| !self.veh_look_tried.contains_key(car))
             .collect();
@@ -6682,30 +8828,51 @@ impl World {
             }
         }
         if self.veh_look_want.len() > 500 {
-            self.veh_look_want.retain(|(id, k), _| if *id == 0 { self.amb_cars.contains_key(k) || self.amb_parked.contains_key(k) } else { self.cars.contains_key(id) });
+            self.veh_look_want.retain(|(id, k), _| {
+                if *id == 0 {
+                    self.amb_cars.contains_key(k) || self.amb_parked.contains_key(k)
+                } else {
+                    self.cars.contains_key(id)
+                }
+            });
         }
-        self.veh_look_tried.retain(|c, _| engine::Pool::Vehicles.slot_of(*c).is_some());
-        if let (Some(n_add), Some(n_remove)) = (self.native(N_VEHICLE_ADD_ITEM), self.native(N_VEHICLE_REMOVE_ITEM)) {
+        self.veh_look_tried
+            .retain(|c, _| engine::Pool::Vehicles.slot_of(*c).is_some());
+        if let (Some(n_add), Some(n_remove)) = (
+            self.native(N_VEHICLE_ADD_ITEM),
+            self.native(N_VEHICLE_REMOVE_ITEM),
+        ) {
             let copies: Vec<(usize, (u8, u16))> = self
                 .amb_cars
                 .iter()
                 .chain(self.amb_parked.iter())
                 .filter(|(_, (c, _, _))| c.live() && c.settled_for(1500))
                 .map(|(k, (c, _, _))| (c.ptr, (0u8, *k)))
-                .chain(self.cars.iter().filter(|(_, c)| c.live() && c.settled_for(1500)).map(|(id, c)| (c.ptr, (*id, 0u16))))
+                .chain(
+                    self.cars
+                        .iter()
+                        .filter(|(_, c)| c.live() && c.settled_for(1500))
+                        .map(|(id, c)| (c.ptr, (*id, 0u16))),
+                )
                 .collect();
             let mut calls = 0;
             for (car, who) in copies {
                 if calls >= 40 {
                     break;
                 }
-                let Some(want) = self.veh_look_want.get(&who) else { continue };
+                let Some(want) = self.veh_look_want.get(&who) else {
+                    continue;
+                };
                 let have = veh_items(car);
                 if have == *want {
                     continue;
                 }
                 let fold = look_fold(want);
-                let tried = self.veh_look_tried.entry(car).or_insert((fold, Instant::now() - Duration::from_secs(10), 0));
+                let tried = self.veh_look_tried.entry(car).or_insert((
+                    fold,
+                    Instant::now() - Duration::from_secs(10),
+                    0,
+                ));
                 if tried.0 != fold {
                     *tried = (fold, Instant::now() - Duration::from_secs(10), 0);
                 }
@@ -6740,7 +8907,11 @@ impl World {
             if veh_preset(car) == want {
                 continue;
             }
-            let tried = self.veh_preset_tried.entry(car).or_insert((want, Instant::now() - Duration::from_secs(10), 0));
+            let tried = self.veh_preset_tried.entry(car).or_insert((
+                want,
+                Instant::now() - Duration::from_secs(10),
+                0,
+            ));
             if tried.0 != want {
                 *tried = (want, Instant::now() - Duration::from_secs(10), 0);
             }
@@ -6752,7 +8923,15 @@ impl World {
             }
             *tried = (want, Instant::now(), tried.2 + 1);
             // SAFETY: a live, settled vehicle; the native as the title declares it (vehicle, preset hash).
-            unsafe { cmd::invoke(n, Args::new().handle(Handle(engine::script_handle(car))).u32(want), 0) };
+            unsafe {
+                cmd::invoke(
+                    n,
+                    Args::new()
+                        .handle(Handle(engine::script_handle(car)))
+                        .u32(want),
+                    0,
+                )
+            };
             VEH_PRESETS_APPLIED.fetch_add(1, Relaxed);
             done += 1;
         }
@@ -6773,15 +8952,25 @@ pub(super) unsafe fn ped_task_list(ped: usize) -> Vec<(u16, u8, u8, bool)> {
     let ok = *OK.get_or_init(|| {
         let (mut a, mut b) = ([0u8; 14], [0u8; 3]);
         super::mem::read_into(at, &mut a)
-            && a == [0x89, 0xC8, 0x25, 0x00, 0x00, 0x3E, 0x00, 0x3D, 0x00, 0x00, 0x06, 0x00, 0x75, 0x3A]
+            && a == [
+                0x89, 0xC8, 0x25, 0x00, 0x00, 0x3E, 0x00, 0x3D, 0x00, 0x00, 0x06, 0x00, 0x75, 0x3A,
+            ]
             && super::mem::read_into(at + 0x22, &mut b)
             && b == [0x83, 0xC1, 0x46]
     });
     if !ok {
         return Vec::new();
     }
-    let comp = core::mem::transmute::<usize, extern "C" fn(u32) -> usize>(at)(engine::entity_id(ped));
-    PED_TASK_COMP.store(if super::mem::ptr_ok(comp) { comp as u64 } else { 0 }, Relaxed);
+    let comp =
+        core::mem::transmute::<usize, extern "C" fn(u32) -> usize>(at)(engine::entity_id(ped));
+    PED_TASK_COMP.store(
+        if super::mem::ptr_ok(comp) {
+            comp as u64
+        } else {
+            0
+        },
+        Relaxed,
+    );
     if !super::mem::ptr_ok(comp) {
         return Vec::new();
     }
@@ -6791,7 +8980,12 @@ pub(super) unsafe fn ped_task_list(ped: usize) -> Vec<(u16, u8, u8, bool)> {
         .map(|i| {
             let e = super::mem::read::<u32>(tm + 4 * i);
             let (tree, lvl) = (((e >> 12) & 0xf) as u8, ((e >> 8) & 0xf) as u8);
-            ((e >> 16) as u16, tree, lvl, super::mem::read::<u8>(tm + 0x78 + tree as usize) == lvl)
+            (
+                (e >> 16) as u16,
+                tree,
+                lvl,
+                super::mem::read::<u8>(tm + 0x78 + tree as usize) == lvl,
+            )
         })
         .collect()
 }
@@ -6942,14 +9136,21 @@ impl World {
                 Some((old, at, rate)) if old != v => {
                     let gone = ((v & 0xffff) as f64 - (old & 0xffff) as f64).rem_euclid(1440.0);
                     let secs = at.elapsed().as_secs_f64();
-                    let rate = if gone >= 1.0 && secs > 5.0 { (secs / gone).clamp(0.05, 600.0) } else { rate };
+                    let rate = if gone >= 1.0 && secs > 5.0 {
+                        (secs / gone).clamp(0.05, 600.0)
+                    } else {
+                        rate
+                    };
                     *base = Some((v, Instant::now(), rate));
                 }
                 None => *base = Some((v, Instant::now(), 2.0)),
                 _ => {}
             }
         }
-        if self.clock_checked.is_some_and(|t| t.elapsed() < Duration::from_millis(700)) {
+        if self
+            .clock_checked
+            .is_some_and(|t| t.elapsed() < Duration::from_millis(700))
+        {
             return;
         }
         self.clock_checked = Some(Instant::now());
@@ -6962,11 +9163,16 @@ impl World {
             return;
         };
         unsafe {
-            let have = cmd::invoke(get_h, &Args::new(), 1).i32() * 60 + cmd::invoke(get_m, &Args::new(), 1).i32();
+            let have = cmd::invoke(get_h, &Args::new(), 1).i32() * 60
+                + cmd::invoke(get_m, &Args::new(), 1).i32();
             let want = want as i32;
             let off = (have - want).rem_euclid(1440);
             if off.min(1440 - off) >= 1 {
-                cmd::invoke(set, Args::new().i32(want / 60).i32(want % 60).i32(0).bool(true), 0);
+                cmd::invoke(
+                    set,
+                    Args::new().i32(want / 60).i32(want % 60).i32(0).bool(true),
+                    0,
+                );
                 CLOCK_SETS.fetch_add(1, Relaxed);
             }
         }
@@ -6978,11 +9184,26 @@ fn stand_in_pistol() -> Option<u32> {
     *P.get_or_init(|| {
         let items = engine::weapon_items();
         // By name: the group hashes in the layout didn't match this build's items (a70-11: 131 weapons, no group hit).
-        let named: Vec<(u32, String)> = items.iter().filter_map(|e| engine::text(e.name_label).map(|n| (e.hash, n))).collect();
-        let p = named.iter().find(|(_, n)| n.to_lowercase().contains("pistol")).map(|(h, _)| *h);
-        let pistols: Vec<String> = named.iter().take(12).map(|(h, n)| format!("{h:08x}:{n}")).collect();
+        let named: Vec<(u32, String)> = items
+            .iter()
+            .filter_map(|e| engine::text(e.name_label).map(|n| (e.hash, n)))
+            .collect();
+        let p = named
+            .iter()
+            .find(|(_, n)| n.to_lowercase().contains("pistol"))
+            .map(|(h, _)| *h);
+        let pistols: Vec<String> = named
+            .iter()
+            .take(12)
+            .map(|(h, n)| format!("{h:08x}:{n}"))
+            .collect();
         if let Ok(mut l) = WEAPON_NOTE.lock() {
-            *l = format!("weapons={} pistols=[{}] stand_in={:?}", items.len(), pistols.join(","), p.map(|h| format!("{h:08x}")));
+            *l = format!(
+                "weapons={} pistols=[{}] stand_in={:?}",
+                items.len(),
+                pistols.join(","),
+                p.map(|h| format!("{h:08x}"))
+            );
         }
         p
     })
@@ -6999,20 +9220,34 @@ static N_HIDE_AT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsiz
 unsafe fn put_away(ped: usize) {
     let n = N_HIDE_AT.load(Relaxed);
     if n != 0 {
-        cmd::invoke(n, Args::new().handle(Handle(engine::script_handle(ped))).i32(2).bool(true), 0);
+        cmd::invoke(
+            n,
+            Args::new()
+                .handle(Handle(engine::script_handle(ped)))
+                .i32(2)
+                .bool(true),
+            0,
+        );
     }
 }
 
 unsafe fn arm(actor: &mut Actor, want: u32) -> Arm {
     let want = if want == UNARMED { 0 } else { want };
-    let want = if want != 0 && !engine::weapon_exists(want) { stand_in_pistol().unwrap_or(want) } else { want };
+    let want = if want != 0 && !engine::weapon_exists(want) {
+        stand_in_pistol().unwrap_or(want)
+    } else {
+        want
+    };
     if want == actor.weapon_shown && actor.arming.is_none() {
         return Arm::Same;
     }
     if want == 0 {
         cmd::call(
             &g::SET_CURRENT_PED_WEAPON,
-            Args::new().handle(Handle(engine::script_handle(actor.ptr))).u32(UNARMED).bool(true),
+            Args::new()
+                .handle(Handle(engine::script_handle(actor.ptr)))
+                .u32(UNARMED)
+                .bool(true),
             0,
         );
         put_away(actor.ptr);
@@ -7046,7 +9281,14 @@ unsafe fn arm(actor: &mut Actor, want: u32) -> Arm {
             }
             // Both ways of drawing: the script's current-weapon call and the equip request (c93: the local
             // player needed both).
-            cmd::call(&g::SET_CURRENT_PED_WEAPON, Args::new().handle(Handle(engine::script_handle(actor.ptr))).u32(want).bool(true), 0);
+            cmd::call(
+                &g::SET_CURRENT_PED_WEAPON,
+                Args::new()
+                    .handle(Handle(engine::script_handle(actor.ptr)))
+                    .u32(want)
+                    .bool(true),
+                0,
+            );
             engine::draw_item(actor.ptr, item);
             actor.arming = None;
             actor.weapon_shown = want;
@@ -7117,12 +9359,21 @@ fn clear_local_traffic() -> bool {
 
 fn bullet_variant() -> u32 {
     static V: OnceLock<u32> = OnceLock::new();
-    *V.get_or_init(|| std::env::var("REVIVED_BULLET_VARIANT").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(1))
+    *V.get_or_init(|| {
+        std::env::var("REVIVED_BULLET_VARIANT")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(1)
+    })
 }
 
 fn test_bullet_at_me() -> Option<i32> {
     static V: OnceLock<Option<i32>> = OnceLock::new();
-    *V.get_or_init(|| std::env::var("REVIVED_TEST_BULLET_AT_ME").ok().and_then(|v| v.trim().parse().ok()))
+    *V.get_or_init(|| {
+        std::env::var("REVIVED_TEST_BULLET_AT_ME")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+    })
 }
 
 /// A78: remote shots also fire a real (zero-damage) bullet; `REVIVED_SHOT_BULLET=0` turns it off.
